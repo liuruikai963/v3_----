@@ -5,10 +5,10 @@
  * 开环 PWM 控制模式（不使用编码器和 PID）
  *
  * 硬件引脚对应关系
- * 电机1 A_PWM1（反转）-> D1 (TIM10_PWM_MAP3_CH1_D1)
- * 电机1 A_PWM2（正转）-> D3 (TIM10_PWM_MAP3_CH2_D3)
- * 电机2 B_PWM1（反转）-> D5 (TIM10_PWM_MAP3_CH3_D5)
- * 电机2 B_PWM2（正转）-> D7 (TIM10_PWM_MAP3_CH4_D7)
+ * 左电机正转 -> D1 (TIM10_PWM_MAP3_CH1_D1)
+ * 左电机反转 -> D3 (TIM10_PWM_MAP3_CH2_D3)
+ * 右电机正转 -> D7 (TIM10_PWM_MAP3_CH4_D7)
+ * 右电机反转 -> D5 (TIM10_PWM_MAP3_CH3_D5)
  *
  * 同一电机的 PWM1/PWM2 严禁同时输出。改变状态时必须先将两路清零。
  */
@@ -17,8 +17,8 @@
 
 #define MOTOR_PWM_FREQ  10000
 
-#define MOTOR1_PWM_FORWARD   TIM10_PWM_MAP3_CH2_D3
-#define MOTOR1_PWM_BACKWARD  TIM10_PWM_MAP3_CH1_D1
+#define MOTOR1_PWM_FORWARD   TIM10_PWM_MAP3_CH1_D1
+#define MOTOR1_PWM_BACKWARD  TIM10_PWM_MAP3_CH2_D3
 #define MOTOR2_PWM_FORWARD   TIM10_PWM_MAP3_CH4_D7
 #define MOTOR2_PWM_BACKWARD  TIM10_PWM_MAP3_CH3_D5
 
@@ -70,11 +70,13 @@ void motor_set_speed(motor_num_enum motor, int16 speed)
 
     if (motor == MOTOR_1)
     {
-        g_motor1_pwm1_duty = (speed < 0) ? (uint8)pwm_duty : 0;
-        g_motor1_pwm2_duty = (speed > 0) ? (uint8)pwm_duty : 0;
+        // 左电机：PWM1=D1 正转，PWM2=D3 反转；记录值必须与实际输出引脚一致。
+        g_motor1_pwm1_duty = (speed > 0) ? (uint8)pwm_duty : 0;
+        g_motor1_pwm2_duty = (speed < 0) ? (uint8)pwm_duty : 0;
     }
     else
     {
+        // 右电机：PWM1=D5 反转，PWM2=D7 正转。
         g_motor2_pwm1_duty = (speed < 0) ? (uint8)pwm_duty : 0;
         g_motor2_pwm2_duty = (speed > 0) ? (uint8)pwm_duty : 0;
     }

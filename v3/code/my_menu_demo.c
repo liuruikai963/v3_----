@@ -17,6 +17,9 @@
 #include <string.h>
 
 #define DEMO_SD_MAGIC       0x53444445u
+#define MOTOR_TEST_SPEED    10
+#define STRINGIFY_VALUE_(x) #x
+#define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
 
 // ======================== 菜单页面定义 ========================
 struct page main_page    = {0};
@@ -30,29 +33,19 @@ uint8 demo_sd_ready = 0;
 static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 
 // ======================== 数据页显示变量 ========================
-int  disp_dev  = 0;
-int  disp_gyro = 0;
-int  disp_m1_pwm1 = 0;
-int  disp_m1_pwm2 = 0;
-int  disp_m2_pwm1 = 0;
-int  disp_m2_pwm2 = 0;
+int16 disp_dev  = 0;
+float disp_gyro = 0.0f;
+int16 disp_motor_left = 0;
+int16 disp_motor_right = 0;
 
 // 刷新 imu660ra 页面数据（main 循环中调用）
 void imu_page_update(void)
 {
-    uint8 m1_pwm1;
-    uint8 m1_pwm2;
-    uint8 m2_pwm1;
-    uint8 m2_pwm2;
-
     disp_dev  = MotionControl_GetDeviation();
-    motor_get_pwm_duty(MOTOR_1, &m1_pwm1, &m1_pwm2);
-    motor_get_pwm_duty(MOTOR_2, &m2_pwm1, &m2_pwm2);
-    disp_m1_pwm1 = m1_pwm1;
-    disp_m1_pwm2 = m1_pwm2;
-    disp_m2_pwm1 = m2_pwm1;
-    disp_m2_pwm2 = m2_pwm2;
-    disp_gyro = (int16)imu660_data.gyro_z;
+    // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
+    MotionControl_GetMotorOutput(&disp_motor_left, &disp_motor_right);
+    // 显示控制器实际使用的 Z 轴角速度，不再显示截断后的近似整数。
+    disp_gyro = MotionControl_GetGyroZ();
 }
 
 // ======================== 回调函数 ========================
@@ -169,6 +162,44 @@ void camera_start_display(void)
     MenuRender(1);
 }
 
+void motor_test_page(void)
+{
+    // 进入后暂停巡线和转向环；每次只测一个电机，方向与接线更容易确认。
+    MotionControl_EnterMotorTest();
+    oled_clear();
+    oled_show_string(0, 0, "Motor Test " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+    oled_show_string(0, 3, "ALL STOP");
+
+    while(1)
+    {
+        char key = key_scan();
+        if(key == 1) {
+            MotionControl_SetMotorTest(MOTOR_TEST_SPEED, 0);  // 左电机正转：D1
+            oled_show_string(0, 3, "LEFT FWD  " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+        } else if(key == 2) {
+            MotionControl_SetMotorTest(-MOTOR_TEST_SPEED, 0); // 左电机反转：D3
+            oled_show_string(0, 3, "LEFT REV  " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+        } else if(key == 3) {
+            MotionControl_SetMotorTest(0, MOTOR_TEST_SPEED);  // 右电机正转：D7
+            oled_show_string(0, 3, "RIGHT FWD " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+        } else if(key == 4) {
+            MotionControl_SetMotorTest(0, -MOTOR_TEST_SPEED); // 右电机反转：D5
+            oled_show_string(0, 3, "RIGHT REV " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+        } else if(key == 5) {
+            MotionControl_SetMotorTest(0, 0);
+            oled_show_string(0, 3, "ALL STOP       ");
+        } else if(key == 6)
+        {
+            break;
+        }
+        IWDG_ReloadCounter();
+    }
+
+    // 先停车，再把电机控制权交还正常巡线算法。
+    MotionControl_ExitMotorTest();
+    MenuRender(1);
+}
+
 // ======================== 菜单初始化 ========================
 
 void menu_demo_init(void)
@@ -178,27 +209,26 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Data",         &data_page);
     //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
     add_func(&main_page,  " Camera",         camera_start_display);
+    add_func(&main_page,  " Motor Test",     motor_test_page);
 
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
-    add_value(&speed_page, "Cruise", (int *)&g_mc_cruise_speed, 1, cruise_changed);
+    add_value(&speed_page, "Cruise", &g_mc_cruise_speed, 1, cruise_changed);
     add_value_float(&speed_page, "KSteer", &g_mc_k_steer, 0.1f, ksteer_changed);
-    add_value(&speed_page, "Slow", (int *)&g_mc_curve_slow, 1, slow_changed);
+    add_value(&speed_page, "Slow", &g_mc_curve_slow, 1, slow_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 数据页（动态刷新，显示控制状态） ----
     data_page.dymantic_page = 1;
     add_value(&data_page, "deviation",  &disp_dev,  1, NULL);
-    add_value(&data_page, "imu660_gyroZ", &disp_gyro, 1, NULL);
-    add_value(&data_page, "M1 A_PWM1 D1", &disp_m1_pwm1, 1, NULL);
-    add_value(&data_page, "M1 A_PWM2 D3", &disp_m1_pwm2, 1, NULL);
-    add_value(&data_page, "M2 B_PWM1 D5", &disp_m2_pwm1, 1, NULL);
-    add_value(&data_page, "M2 B_PWM2 D7", &disp_m2_pwm2, 1, NULL);
+    add_value_float(&data_page, "gyroZ ctrl", &disp_gyro, 0.1f, NULL);
+    add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
+    add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);
 
     // ---- test 页：demo 修改后立即保存到 SD 卡 ----
     add_title(&test_page, "test", 4);
     if(demo_sd_ready)
     {
-        add_value(&test_page, "demo", (int *)&demo, 1, demo_save_to_sd);
+        add_value(&test_page, "demo", &demo, 1, demo_save_to_sd);
     }
     else
     {

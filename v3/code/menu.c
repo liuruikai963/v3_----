@@ -57,7 +57,7 @@ void add_subpage(struct page * tg, char * name, struct page * v)
 //  @since      v1.0
 //  Sample usage:
 //-------------------------------------------------------------------------------------------------------------------
-void add_value(struct page * tg, char * name, int * v, int16 dt, void (*changedCallBack)())
+void add_value(struct page * tg, char * name, int16 * v, int16 dt, void (*changedCallBack)())
 {
     struct item it;
     uint8 i;

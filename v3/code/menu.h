@@ -60,8 +60,8 @@ struct page
 
 //菜单
 /********************************************My*****************************************************/
-#define MKEY_1       E2                      // up
-#define MKEY_2       E1                      // down
+#define MKEY_1       E1                      // up
+#define MKEY_2       E2                      // down
 #define MKEY_3       E5                      // add
 #define MKEY_4       E4                      // sub
 #define MKEY_5       E6                      // enter
@@ -78,7 +78,7 @@ extern struct page *navigate[32];//指针
 //功能函数声明
 //函数声明
 void add_subpage(struct page * tg, char * name, struct page * v);
-void add_value(struct page * tg, char * name, int * v, int16 dt, void (*changedCallBack)());
+void add_value(struct page * tg, char * name, int16 * v, int16 dt, void (*changedCallBack)());
 void add_value_uint8(struct page * tg, char * name, uint8 * v, uint8 dt, void (*changedCallBack)());
 void add_value_float(struct page * tg, char * name, float * v, float dt, void (*changedCallBack)());
 void add_switc(struct page * tg, char * name, int16 * v, void (*operate)());

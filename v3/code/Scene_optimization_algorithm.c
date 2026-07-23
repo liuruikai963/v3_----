@@ -227,6 +227,9 @@ void Scene_FindCrossTurnPoint(void)
     int16 i, H = MC_IMAGE_H, W = MC_IMAGE_W;
     int16 left_start = H - g_left_max_white_count;
     int16 right_start = H - g_right_max_white_count;
+    int16 left_gap_upper = 0, left_gap_lower = 0;
+    int16 right_gap_upper = 0, right_gap_lower = 0;
+    uint8 left_gap_found, right_gap_found;
 
     // 防止异常长度造成数组越界；start 是最长白列在图像中的最上方行号。
     if (left_start < 0) left_start = 0;
@@ -240,14 +243,14 @@ void Scene_FindCrossTurnPoint(void)
     lefty[0] = 0;  lefty[1] = 0;
     righty[0] = 0; righty[1] = 0;
 
-    // 优先使用“真实边界连续缺口”确定四个端点，避免把横向支路边缘当成拐点。
-    l_up_flag = l_down_flag = find_missing_pair(
-        g_boundary_left, left_start, &lefty[1], &lefty[0]);
-    r_up_flag = r_down_flag = find_missing_pair(
-        g_boundary_right, right_start, &righty[1], &righty[0]);
+    // 连续缺口只保存为候选端点；先执行下面的差分法，避免缺口端点覆盖真实几何拐点。
+    left_gap_found = find_missing_pair(
+        g_boundary_left, left_start, &left_gap_upper, &left_gap_lower);
+    right_gap_found = find_missing_pair(
+        g_boundary_right, right_start, &right_gap_upper, &right_gap_lower);
 
     // =================== 左下拐点 ===================
-    // 前提：行0/1/3的左边界都正常找到（不丢线）
+    // 前提：图像底部 H-1、H-2、H-4 行的左边界都正常找到（不丢线）。
     if (!l_down_flag && g_boundary_left[MC_IMAGE_H - 1]
         && g_boundary_left[MC_IMAGE_H - 2] && g_boundary_left[MC_IMAGE_H - 4]) {
         // i-1 也必须处于左最长白列覆盖范围，避免在上方黑区找到假拐点。
@@ -255,6 +258,7 @@ void Scene_FindCrossTurnPoint(void)
             if (sc_abs(g_left_edge[i] - g_left_edge[i - 1]) < 5       // i-1与i稳定
              && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 5       // i与i+1稳定
              && (g_left_edge[i + 2] - g_left_edge[i + 1]) > 3         // ← 向右突变！
+             && g_boundary_left[i + 1]                                // 拐点必须是真实跳变边界，不接受屏幕边缘兜底值
              && g_left_edge[i + 1] < W - 8                            // 不在极右边
              && i + 1 >= H / 3)                                       // 近处（下方2/3）
             {
@@ -275,6 +279,7 @@ void Scene_FindCrossTurnPoint(void)
             if (sc_abs(g_right_edge[i] - g_right_edge[i - 1]) < 5
              && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 5
              && (g_right_edge[i + 2] - g_right_edge[i + 1]) < -3      // ← 向左突变！
+             && g_boundary_right[i + 1]                               // 排除丢线时的屏幕右边缘兜底值
              && g_right_edge[i + 1] > 2                               // 不在极左边
              && i + 1 >= H / 3)
             {
@@ -292,6 +297,7 @@ void Scene_FindCrossTurnPoint(void)
         if ((g_left_edge[i] - g_left_edge[i - 1]) < -3                 // ← 向左突变！
          && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 4           // 之后稳定
          && sc_abs(g_left_edge[i + 2] - g_left_edge[i + 1]) < 4
+         && g_boundary_left[i]                                        // 当前拐点必须来自真实边界
          && g_left_edge[i] < W - 7                                    // 不在极右边
          && (!l_down_flag || i < lefty[0]))                             // 上拐点行号必须小于下拐点
         {
@@ -308,6 +314,7 @@ void Scene_FindCrossTurnPoint(void)
         if ((g_right_edge[i] - g_right_edge[i - 1]) > 3                // ← 向右突变！
          && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 4
          && sc_abs(g_right_edge[i + 2] - g_right_edge[i + 1]) < 4
+         && g_boundary_right[i]                                       // 当前拐点必须来自真实边界
          && g_right_edge[i] > 2                                       // 不在极左边
          && (!r_down_flag || i < righty[0]))                            // 上拐点行号必须小于下拐点
         {
@@ -316,6 +323,28 @@ void Scene_FindCrossTurnPoint(void)
                    righty[1], g_right_edge[i]);
             r_up_flag = 1;
             break;
+        }
+    }
+
+    // 差分法没有找齐时，才用最长连续缺口的上下端点补足缺失拐点。
+    if (left_gap_found) {
+        if (!l_up_flag) {
+            lefty[1] = left_gap_upper;
+            l_up_flag = 1;
+        }
+        if (!l_down_flag) {
+            lefty[0] = left_gap_lower;
+            l_down_flag = 1;
+        }
+    }
+    if (right_gap_found) {
+        if (!r_up_flag) {
+            righty[1] = right_gap_upper;
+            r_up_flag = 1;
+        }
+        if (!r_down_flag) {
+            righty[0] = right_gap_lower;
+            r_down_flag = 1;
         }
     }
 }

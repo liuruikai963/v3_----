@@ -37,6 +37,7 @@ static float g_gyro_z;
 // 电机
 static int16 g_motor_left;
 static int16 g_motor_right;
+static volatile uint8 g_motor_test_mode; // 1=测试模块独占 PWM，巡线不得覆盖输出
 
 // --- clamp ---
 static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
@@ -133,23 +134,6 @@ static void mc_image_process(void) {
         }
     }
     // 执行到这里，threshold 就是大津法算出的"最适合"的阈值
-
-    // ─────────── 第三步：左右寻线 ───────────
-    /*
-     * 现在我们知道：灰度值 > threshold 的是白色（赛道），< threshold 的是黑色（背景）
-     *
-     * 寻线思路：
-     *   每一行，从正中间（mid = 94）出发：
-     *     向左走：看当前像素 > 阈值，但左边那个像素 <= 阈值 → 找到左边界
-     *     向右走：看当前像素 > 阈值，但右边那个像素 <= 阈值 → 找到右边界
-     *
-     * 示意图：
-     *   ────────┬─── 白色赛道（>阈值）───┬────────
-     *     黑板   │  ●  ●  ●  ●  ●  ●   │  黑板
-     *            ↑  ←←← 从中间向左扫    ↑
-     *         左边界          中线(94)   右边界
-     *                               →→→ 从中间向右扫
-     */
     int16 mid = MC_IMAGE_W / 2;    // 图像中间列 = 188/2 = 94
 
     // ─────────── 最长白列搜线法 ───────────
@@ -196,7 +180,8 @@ static void mc_image_process(void) {
 
     // 逐行找左右边界
     int16 valid_count = 0;
-    for (row = 0; row < MC_IMAGE_H; row++) {
+    for (row = 0; row < MC_IMAGE_H; row++)
+    {
         int16 left = 0, right = MC_IMAGE_W - 1;
         uint8 found_left = 0, found_right = 0;
         uint8 boundary_left = 0, boundary_right = 0;
@@ -236,18 +221,25 @@ static void mc_image_process(void) {
         }
 
         if (found_left && found_right && right > left) {
+            // ── 左右边界都通过真实白→黑跳变找到，且右 > 左 ──
+            // 直接用边界计算当前行的中线
             g_left_edge[row]  = left;
             g_right_edge[row] = right;
             g_center_line[row] = (left + right) / 2;
         } else if (row > 0) {
+            // ── 该行没找到靠谱边界，但上面有上一行的数据 ──
+            // fallback：继承上一行的边界和中线值（保持连续性）
             g_left_edge[row]  = g_left_edge[row - 1];
             g_right_edge[row] = g_right_edge[row - 1];
             g_center_line[row] = g_center_line[row - 1];
         } else {
+            // ── 第 0 行（最远处）也没找到边界 ──
+            // 无上一行可继承，直接回到图像中心
             g_left_edge[row]  = mid;
             g_right_edge[row] = mid;
             g_center_line[row] = mid;
         }
+        // 记录此行是否用真实跳变找到的（供后续十字补线、丢线判定使用）
         g_boundary_left[row] = boundary_left;
         g_boundary_right[row] = boundary_right;
         // 只有左右两侧都由真实白→黑跳变找到，才算一行有效边界。
@@ -382,6 +374,7 @@ void MotionControl_Init(void) {
     g_roll = g_pitch = g_yaw = 0.0f;
     g_gyro_z = 0.0f;
     g_motor_left = g_motor_right = 0;
+    g_motor_test_mode = 0;
 
     for (int16 i = 0; i < MC_IMAGE_H; i++) {
         g_left_edge[i]  = MC_IMAGE_W / 2;
@@ -391,6 +384,9 @@ void MotionControl_Init(void) {
 }
 
 void MotionControl_ProcessFrame(void) {
+    // 测试中不处理图像，避免巡线状态改变电机测试结果。
+    if (g_motor_test_mode) return;
+
     if (mt9v03x_finish_flag) {
         mt9v03x_finish_flag = 0;
         DVP->CR0 &= ~0x01;
@@ -400,6 +396,9 @@ void MotionControl_ProcessFrame(void) {
 }
 
 void MotionControl_ControlTick(void) {
+    // 测试中屏蔽 100 Hz 转向环，防止其覆盖测试 PWM。
+    if (g_motor_test_mode) return;
+
     mc_imu_read();
     mc_steering_control();
 }
@@ -413,6 +412,25 @@ void MotionControl_Stop(void) {
     motor_stop_all();
 }
 
+void MotionControl_EnterMotorTest(void) {
+    g_motor_test_mode = 1;
+    MotionControl_Stop();
+}
+
+void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed) {
+    if (!g_motor_test_mode) return;
+
+    g_motor_left = clamp_i16(left_speed, -100, 100);
+    g_motor_right = clamp_i16(right_speed, -100, 100);
+    motor_set_speed(MOTOR_1, g_motor_left);
+    motor_set_speed(MOTOR_2, g_motor_right);
+}
+
+void MotionControl_ExitMotorTest(void) {
+    MotionControl_Stop();
+    g_motor_test_mode = 0;
+}
+
 int16 MotionControl_GetDeviation(void) {
     return g_deviation;
 }
@@ -421,6 +439,10 @@ void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw) {
     if (roll)  *roll  = g_roll;
     if (pitch) *pitch = g_pitch;
     if (yaw)   *yaw   = g_yaw;
+}
+
+float MotionControl_GetGyroZ(void) {
+    return g_gyro_z;
 }
 
 void MotionControl_GetMotorOutput(int16 *left, int16 *right) {

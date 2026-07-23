@@ -77,6 +77,11 @@ void MotionControl_ControlTick(void);
  */
 void MotionControl_Stop(void);
 
+/** 电机测试模式：暂停巡线/转向输出，仅允许测试模块直接控制 PWM。 */
+void MotionControl_EnterMotorTest(void);
+void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed);
+void MotionControl_ExitMotorTest(void);
+
 /**
  * 获取当前车道偏差（像素单位，供 OLED 显示）
  *  正值 = 偏左，负值 = 偏右，0 = 居中。
@@ -88,6 +93,7 @@ int16 MotionControl_GetDeviation(void);
  *  roll  / pitch / yaw 单位：度
  */
 void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw);
+float MotionControl_GetGyroZ(void);
 
 /**
  * 获取当前左/右电机 PWM 输出值（供 OLED 显示）
