@@ -67,7 +67,8 @@ static void mc_image_process(void) {
             uint32 sum;
             // 边缘像素（第0行/列 或 最后一行/列）没有完整的邻居，直接用原始值
             if (row == 0 || row == MC_IMAGE_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
-                sum = mt9v03x_image[row][col];
+                // 后面统一除以9，因此边缘原值先乘9，结果仍等于原始灰度。
+                sum = (uint32)mt9v03x_image[row][col] * 9U;
             } else {
                 // 取 3×3 共 9 个像素的和
                 sum  = mt9v03x_image[row-1][col-1];    // 左上
@@ -200,15 +201,10 @@ static void mc_image_process(void) {
                 break;
             }
         }
-        // 如果 left_max_col 一路走到底没找到（全黑），尝试往右找
+        // 向左没有找到真实跳变时，左边界保持屏幕左侧 0；仍记为丢线。
         if (!found_left) {
-            for (col = left_max_col; col < right_max_col; col++) {
-                if (binary[row][col] > threshold) {
-                    left = col;
-                    found_left = 1;
-                    break;
-                }
-            }
+            left = 0;
+            found_left = 1;
         }
 
         // 右边界：从 right_max_col 向右找「白→黑」跳变
@@ -220,22 +216,16 @@ static void mc_image_process(void) {
                 break;
             }
         }
-        // 如果 right_max_col 一路走到底没找到，尝试往左找
+        // 向右没有找到真实跳变时，右边界保持屏幕右侧；仍记为丢线。
         if (!found_right) {
-            for (col = right_max_col; col > left_max_col; col--) {
-                if (binary[row][col] > threshold) {
-                    right = col;
-                    found_right = 1;
-                    break;
-                }
-            }
+            right = MC_IMAGE_W - 1;
+            found_right = 1;
         }
 
         if (found_left && found_right && right > left) {
             g_left_edge[row]  = left;
             g_right_edge[row] = right;
             g_center_line[row] = (left + right) / 2;
-            valid_count++;
         } else if (row > 0) {
             g_left_edge[row]  = g_left_edge[row - 1];
             g_right_edge[row] = g_right_edge[row - 1];
@@ -247,6 +237,8 @@ static void mc_image_process(void) {
         }
         g_boundary_left[row] = boundary_left;
         g_boundary_right[row] = boundary_right;
+        // 只有左右两侧都由真实白→黑跳变找到，才算一行有效边界。
+        if (boundary_left && boundary_right) valid_count++;
     }
 
     // ─────────── 场景优化：十字路口检测与补线 ───────────

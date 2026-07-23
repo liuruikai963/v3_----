@@ -44,6 +44,38 @@ static int16 sc_abs(int16 v) {
     return v < 0 ? -v : v;
 }
 
+/**
+ * find_missing_pair —— 从真实边界标志中寻找最长连续缺口
+ *
+ * 图像坐标：row=0 在顶部（远处），row=H-1 在底部（近处）。
+ * 缺口前一行是上拐点，缺口后一行是下拐点，因此 upper < lower。
+ */
+static uint8 find_missing_pair(const uint8 *valid, int16 *upper, int16 *lower)
+{
+    int16 row = 1;
+    int16 best_len = 0;
+    *upper = 0;
+    *lower = 0;
+
+    while (row < MC_IMAGE_H - 1) {
+        int16 start;
+        int16 len;
+        if (valid[row]) {
+            row++;
+            continue;
+        }
+        start = row;
+        while (row < MC_IMAGE_H && !valid[row]) row++;
+        len = row - start;
+        if (start > 0 && row < MC_IMAGE_H && len >= 4 && len > best_len) {
+            best_len = len;
+            *upper = start - 1;
+            *lower = row;
+        }
+    }
+    return best_len >= 4;
+}
+
 // ==================== 最小二乘拟合 ====================
 
 /*
@@ -86,6 +118,42 @@ static void advanced_regression(int type, int16 y1, int16 y2, int16 y3, int16 y4
         parameterB = 0.0f;
         parameterA = 0.0f;
     }
+}
+
+/**
+ * repair_cross_center —— 用十字下方的真实车道中点拟合直行中线
+ *
+ * 左右边界分别拟合时，两侧拐点高度可能不同。若直接逐行求平均，尚未补到的
+ * 单侧支路会把中线拉斜。因此中线独立使用近处真实边界拟合，保持车辆直行。
+ */
+static uint8 repair_cross_center(int16 startline, int16 endline)
+{
+    int16 row;
+    int16 n = 0;
+    float sy = 0.0f, sx = 0.0f, syy = 0.0f, syx = 0.0f;
+    float d, b, a;
+
+    for (row = endline; row < MC_IMAGE_H; row++) {
+        if (g_boundary_left[row] && g_boundary_right[row]
+         && g_right_edge[row] - g_left_edge[row] < MC_IMAGE_W * 3 / 4) {
+            float y = (float)row;
+            float x = (float)(g_left_edge[row] + g_right_edge[row]) * 0.5f;
+            sy += y; sx += x; syy += y * y; syx += y * x;
+            n++;
+        }
+    }
+    d = (float)n * syy - sy * sy;
+    if (n < 6 || d < 0.01f) return 0;
+
+    b = ((float)n * syx - sy * sx) / d;
+    a = (sx - b * sy) / (float)n;
+    for (row = startline; row < endline; row++) {
+        int16 center = (int16)(b * (float)row + a);
+        if (center < 0) center = 0;
+        else if (center >= MC_IMAGE_W) center = MC_IMAGE_W - 1;
+        g_center_line[row] = center;
+    }
+    return 1;
 }
 
 // ==================== 补线执行 ====================
@@ -162,15 +230,20 @@ void Scene_FindCrossTurnPoint(void)
     lefty[0] = 0;  lefty[1] = 0;
     righty[0] = 0; righty[1] = 0;
 
+    // 优先使用“真实边界连续缺口”确定四个端点，避免把横向支路边缘当成拐点。
+    l_up_flag = l_down_flag = find_missing_pair(g_boundary_left, &lefty[1], &lefty[0]);
+    r_up_flag = r_down_flag = find_missing_pair(g_boundary_right, &righty[1], &righty[0]);
+
     // =================== 左下拐点 ===================
     // 前提：行0/1/3的左边界都正常找到（不丢线）
-    if (g_boundary_left[0] && g_boundary_left[1] && g_boundary_left[3]) {
+    if (!l_down_flag && g_boundary_left[MC_IMAGE_H - 1]
+        && g_boundary_left[MC_IMAGE_H - 2] && g_boundary_left[MC_IMAGE_H - 4]) {
         for (i = 1; i < H - 2; i++) {
             if (sc_abs(g_left_edge[i] - g_left_edge[i - 1]) < 5       // i-1与i稳定
              && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 5       // i与i+1稳定
              && (g_left_edge[i + 2] - g_left_edge[i + 1]) > 3         // ← 向右突变！
              && g_left_edge[i + 1] < W - 8                            // 不在极右边
-             && i + 1 < H * 2 / 3)                                    // 近处（下方2/3）
+             && i + 1 >= H / 3)                                       // 近处（下方2/3）
             {
                 lefty[0] = (int16)(i + 1);         // 拐点在 i+1 行
                 printf("[Scene] 左下拐点 y=%d x=%d\r\n",
@@ -182,13 +255,14 @@ void Scene_FindCrossTurnPoint(void)
     }
 
     // =================== 右下拐点 ===================
-    if (g_boundary_right[0] && g_boundary_right[1] && g_boundary_right[3]) {
+    if (!r_down_flag && g_boundary_right[MC_IMAGE_H - 1]
+        && g_boundary_right[MC_IMAGE_H - 2] && g_boundary_right[MC_IMAGE_H - 4]) {
         for (i = 1; i < H - 2; i++) {
             if (sc_abs(g_right_edge[i] - g_right_edge[i - 1]) < 5
              && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 5
              && (g_right_edge[i + 2] - g_right_edge[i + 1]) < -3      // ← 向左突变！
              && g_right_edge[i + 1] > 2                               // 不在极左边
-             && i + 1 < H * 2 / 3)
+             && i + 1 >= H / 3)
             {
                 righty[0] = (int16)(i + 1);
                 printf("[Scene] 右下拐点 y=%d x=%d\r\n",
@@ -200,12 +274,12 @@ void Scene_FindCrossTurnPoint(void)
     }
 
     // =================== 左上拐点 ===================
-    for (i = 1; i < H - 2; i++) {
+    for (i = 1; !l_up_flag && i < H - 2; i++) {
         if ((g_left_edge[i] - g_left_edge[i - 1]) < -3                 // ← 向左突变！
          && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 4           // 之后稳定
          && sc_abs(g_left_edge[i + 2] - g_left_edge[i + 1]) < 4
          && g_left_edge[i] < W - 7                                    // 不在极右边
-         && i > lefty[0])                                              // 在左下拐点之后（更远处）
+         && (!l_down_flag || i < lefty[0]))                             // 上拐点行号必须小于下拐点
         {
             lefty[1] = (int16)i;                      // 拐点在第 i 行
             printf("[Scene] 左上拐点 y=%d x=%d\r\n",
@@ -216,12 +290,12 @@ void Scene_FindCrossTurnPoint(void)
     }
 
     // =================== 右上拐点 ===================
-    for (i = 1; i < H - 2; i++) {
+    for (i = 1; !r_up_flag && i < H - 2; i++) {
         if ((g_right_edge[i] - g_right_edge[i - 1]) > 3                // ← 向右突变！
          && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 4
          && sc_abs(g_right_edge[i + 2] - g_right_edge[i + 1]) < 4
          && g_right_edge[i] > 2                                       // 不在极左边
-         && i > righty[0])                                             // 在右下拐点之后
+         && (!r_down_flag || i < righty[0]))                            // 上拐点行号必须小于下拐点
         {
             righty[1] = (int16)i;
             printf("[Scene] 右上拐点 y=%d x=%d\r\n",
@@ -251,7 +325,7 @@ void Scene_FindCrossTurnPoint(void)
 void Scene_CrossLineRepair(void)
 {
     int16 i;
-    uint8 in_lost = 0;
+    uint8 current_lost = 0;
     uint8 trigger;
 
     flagl = 0; flagr = 0; sc_a = 0;
@@ -260,32 +334,36 @@ void Scene_CrossLineRepair(void)
     // 丢线定义：左边界和右边界都未通过跳变找到
     for (i = 0; i < MC_IMAGE_H; i++) {
         if (!g_boundary_left[i] && !g_boundary_right[i]) {
-            if (!in_lost) { in_lost = 1; sc_a = 1; }
-            else sc_a++;
+            current_lost++;
+            if (current_lost > sc_a) sc_a = current_lost;
         } else {
-            in_lost = 0;
+            current_lost = 0;
         }
     }
 
     // ── 触发条件判定 ──
-    trigger = ((sc_a >= 4 && ((lefty[0] > 0 && lefty[1] > 0)
-                           || (righty[0] > 0 && righty[1] > 0)))
+    // 左右上下端点必须属于同一个十字：上端、下端的行号分别接近。
+    trigger = ((sc_a >= 4
+             && l_down_flag && l_up_flag && r_down_flag && r_up_flag
+             && lefty[1] < lefty[0] && righty[1] < righty[0]
+             && sc_abs(lefty[1] - righty[1]) <= 16
+             && sc_abs(lefty[0] - righty[0]) <= 16)
             || sc_abu >= 3);
 
     if (!trigger) return;  // 不满足条件 → 不补线
 
     // ========== 左边界拟合与补线 ==========
-    if (lefty[0] >= 2 && lefty[1] >= 2 && !sc_guai) {
-        // 采样4点拟合左边界直线：左下拐点前2行、左下拐点、左上拐点、左上拐点后2行
-        advanced_regression(1, lefty[0] - 2, lefty[0], lefty[1], lefty[1] + 2);
+    if (lefty[1] >= 2 && lefty[0] <= MC_IMAGE_H - 3 && lefty[1] < lefty[0] && !sc_guai) {
+        // 四个点均取自缺口外：上拐点前2行、上拐点、下拐点、下拐点后2行。
+        advanced_regression(1, lefty[1] - 2, lefty[1], lefty[0], lefty[0] + 2);
         printf("[Scene] 左斜率 B=%.2f  截距 A=%.2f\r\n", parameterB, parameterA);
         run(1, lefty[1], lefty[0], parameterB, parameterA);
         flagl = 1;
     }
 
     // ========== 右边界拟合与补线 ==========
-    if (righty[0] >= 2 && righty[1] >= 2 && !sc_guai) {
-        advanced_regression(2, righty[0] - 2, righty[0], righty[1], righty[1] + 2);
+    if (righty[1] >= 2 && righty[0] <= MC_IMAGE_H - 3 && righty[1] < righty[0] && !sc_guai) {
+        advanced_regression(2, righty[1] - 2, righty[1], righty[0], righty[0] + 2);
         printf("[Scene] 右斜率 B=%.2f  截距 A=%.2f\r\n", parameterB, parameterA);
         run(2, righty[1], righty[0], parameterB, parameterA);
         flagr = 1;
@@ -293,7 +371,16 @@ void Scene_CrossLineRepair(void)
 
     // ========== 中线补线（入十字前拉线） ==========
     if ((r_down_flag || l_down_flag) && !sc_guai) {
-        if (flagl && !flagr) {
+        if (flagl && flagr) {
+            // 左右边界都已补好：在两侧缺口并集内使用近处真实车道拟合直行中线。
+            int16 start = lefty[1] < righty[1] ? lefty[1] : righty[1];
+            int16 end = lefty[0] > righty[0] ? lefty[0] : righty[0];
+            if (!repair_cross_center(start, end)) {
+                // 近处有效点不足时，退化为使用已补左右边界的平均中线。
+                run(0, start, end, 0.0f, 0.0f);
+            }
+            printf("[Scene] 十字双边补线 a=%d\r\n", sc_a);
+        } else if (flagl) {
             // 只补了左边界 → 用左边界拟合的中线延伸
             run(0, lefty[1], lefty[0], parameterB, parameterA);
             printf("[Scene] 入十字前拉线(左) a=%d\r\n", sc_a);
@@ -302,8 +389,8 @@ void Scene_CrossLineRepair(void)
                 run(0, 0, lefty[0], parameterB, parameterA);
                 run(0, lefty[1], MC_IMAGE_H / 2 + 10, parameterB, parameterA);
             }
-        } else {
-            // 有右边界 → 用右边界拟合的中线延伸
+        } else if (flagr) {
+            // 只补了右边界 → 用拟合后的左右边界重新计算中线
             run(0, righty[1], righty[0], parameterB, parameterA);
             printf("[Scene] 入十字前拉线(右) a=%d\r\n", sc_a);
             if (sc_abu >= 3) {
