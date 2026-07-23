@@ -1,0 +1,448 @@
+/*
+ * Motion Control.c
+ *
+ * 三轮智能车运动控制模块（简化版）
+ *   - 全局大津法（Otsu）二值化
+ *   - 从中心向两侧寻线
+ *   - 中线 = (左 + 右) / 2
+ *   - 偏差 P 控制 + 陀螺仪阻尼 + 坡道补偿
+ */
+
+#include "Motion Control.h"
+#include "config.h"
+#include "motor.h"
+#include "Scene_optimization_algorithm.h"
+
+// 控制参数默认值
+static int16   g_cruise_speed = 40;
+static float   g_k_steer      = 0.25f;
+static int16   g_curve_slow   = 8;
+
+// 图像 — 公开给 Scene 模块读取
+int16 g_left_edge[MC_IMAGE_H];
+int16 g_right_edge[MC_IMAGE_H];
+int16 g_center_line[MC_IMAGE_H];
+uint8 g_boundary_left[MC_IMAGE_H];    // 逐行：左边界是否由跳变找到（1=是）
+uint8 g_boundary_right[MC_IMAGE_H];   // 逐行：右边界是否由跳变找到（1=是）
+static int16 g_deviation;           // 滤波后偏差
+static int16 g_raw_deviation;       // 原始偏差
+static uint8 g_line_valid;
+
+// IMU
+static float g_roll, g_pitch, g_yaw;
+static float g_gyro_z;
+
+// 电机
+static int16 g_motor_left;
+static int16 g_motor_right;
+
+// --- clamp ---
+static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+// ==================== 图像处理 ====================
+
+/*
+ * mc_image_process() —— 用摄像头图像计算车道偏差
+ *
+ * 摄像头拍到的图像：mt9v03x_image[行][列]
+ *   一行有 188 个像素（0 ~ 187），共 120 行
+ *   每个像素是一个灰度值 0~255（0=全黑, 255=全白）
+ *
+ * 输出：g_deviation（偏差）
+ *   正 = 车偏左（中线偏右），负 = 车偏右（中线偏左）
+ *   0 = 完美居中
+ */
+static void mc_image_process(void) {
+    int16 row, col;              // row=行号, col=列号
+    uint32 hist[256] = {0};      // 直方图：hist[灰度值] = 该灰度值的像素个数
+    uint8  binary[MC_IMAGE_H][MC_IMAGE_W];  // 二值化后的图像（0=黑, >0=白，后面用阈值判断）
+
+    // ─────────── 第一步：3×3 均值滤波 ───────────
+    // 作用：去掉摄像头噪声，让图像更平滑
+    // 做法：每个像素取它自己和周围 8 个邻居的平均值
+    for (row = 0; row < MC_IMAGE_H; row++) {
+        for (col = 0; col < MC_IMAGE_W; col++) {
+            uint32 sum;
+            // 边缘像素（第0行/列 或 最后一行/列）没有完整的邻居，直接用原始值
+            if (row == 0 || row == MC_IMAGE_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
+                sum = mt9v03x_image[row][col];
+            } else {
+                // 取 3×3 共 9 个像素的和
+                sum  = mt9v03x_image[row-1][col-1];    // 左上
+                sum += mt9v03x_image[row-1][col];      // 正上
+                sum += mt9v03x_image[row-1][col+1];    // 右上
+                sum += mt9v03x_image[row][col-1];      // 左
+                sum += mt9v03x_image[row][col];        // 自己
+                sum += mt9v03x_image[row][col+1];      // 右
+                sum += mt9v03x_image[row+1][col-1];    // 左下
+                sum += mt9v03x_image[row+1][col];      // 正下
+                sum += mt9v03x_image[row+1][col+1];    // 右下
+                // 9 个像素的平均值就是去噪后的值
+            }
+            uint8 v = (uint8)(sum / 9);      // 除 9 得到平均值
+            binary[row][col] = v;            // 保存到二值图数组
+            hist[v]++;                       // 统计每个灰度值出现了几次（建直方图）
+        }
+    }
+
+    // ─────────── 第二步：大津法（Otsu）找最佳阈值 ───────────
+    /*
+     * 直方图是一根根柱子，每根柱子的位置 = 灰度值（0~255），高度 = 有多少像素是这个灰度
+     *
+     * 想象一下赛道图像：
+     *   - 白色赛道区域 → 灰度值很大（靠近 255）
+     *   - 深色背景区域 → 灰度值很小（靠近 0）
+     * 直方图上就会有两座"山"：一座低灰度山，一座高灰度山
+     *
+     * 大津法要干的事：在 0~255 之间找一个"最佳阈值"，
+     * 让两座山"分开得最彻底"。
+     * 数学上说就是让"类间方差"最大。
+     */
+    uint32 total = (uint32)MC_IMAGE_W * MC_IMAGE_H;   // 总像素数 188×120 = 22560
+
+    // 先算所有像素的灰度总和
+    uint32 sum_all = 0;
+    for (uint16 t = 0; t < 256; t++) sum_all += t * hist[t];
+
+    uint32 w0 = 0, sum0 = 0;     // w0 = 背景的像素数(累计), sum0 = 背景的灰度总和
+    float  best_var = 0.0f;       // 记录找到的最大方差
+    uint8  threshold = 128;       // 最终选出的阈值，默认 128
+
+    // 从灰度值 0 试到 255，看哪个值当阈值效果最好
+    for (uint16 t = 0; t < 256; t++) {
+        w0 += hist[t];            // 把灰度值 <= t 的像素都算作"背景"
+        if (w0 == 0) continue;    // 还没有背景像素，跳过
+        sum0 += t * hist[t];      // 累加背景的灰度总和
+
+        uint32 w1 = total - w0;    // 剩下的像素 = 前景(白色赛道)
+        if (w1 == 0) break;       // 没有前景像素了，后面的不用试了
+
+        float m0 = (float)sum0 / w0;                     // 背景的平均灰度
+        float m1 = (float)(sum_all - sum0) / w1;         // 前景的平均灰度
+        float var = (float)w0 * (float)w1 * (m0 - m1) * (m0 - m1);  // 类间方差
+
+        // 方差越大 → 两部分分得越开 → 这阈值越好
+        if (var > best_var) {
+            best_var = var;
+            threshold = (uint8)t;  // 记下当前这个最好的阈值
+        }
+    }
+    // 执行到这里，threshold 就是大津法算出的"最适合"的阈值
+
+    // ─────────── 第三步：左右寻线 ───────────
+    /*
+     * 现在我们知道：灰度值 > threshold 的是白色（赛道），< threshold 的是黑色（背景）
+     *
+     * 寻线思路：
+     *   每一行，从正中间（mid = 94）出发：
+     *     向左走：看当前像素 > 阈值，但左边那个像素 <= 阈值 → 找到左边界
+     *     向右走：看当前像素 > 阈值，但右边那个像素 <= 阈值 → 找到右边界
+     *
+     * 示意图：
+     *   ────────┬─── 白色赛道（>阈值）───┬────────
+     *     黑板   │  ●  ●  ●  ●  ●  ●   │  黑板
+     *            ↑  ←←← 从中间向左扫    ↑
+     *         左边界          中线(94)   右边界
+     *                               →→→ 从中间向右扫
+     */
+    int16 mid = MC_IMAGE_W / 2;    // 图像中间列 = 188/2 = 94
+
+    // ─────────── 最长白列搜线法 ───────────
+    /*
+     * 第一步：每列从底部向上数连续白点
+     * 第二步：找左右最长白列（确定赛道在底部的左右范围）
+     * 第三步：逐行用"白→黑跳变"在最长白列范围内找边界
+     * 中线 = (左 + 右) / 2
+     */
+    int16 col_white_count[MC_IMAGE_W];
+    for (col = 0; col < MC_IMAGE_W; col++) {
+        int16 cnt = 0;
+        for (row = MC_IMAGE_H - 1; row >= 0; row--) {
+            if (binary[row][col] > threshold) cnt++;
+            else break;
+        }
+        col_white_count[col] = cnt;
+    }
+
+    // 左最长白列：左→右扫描，取连续白点数最多的列（最左的赛道列）
+    int16 left_max_count = 0, left_max_col = mid;
+    for (col = 0; col < MC_IMAGE_W; col++) {
+        if (col_white_count[col] > left_max_count) {
+            left_max_count = col_white_count[col];
+            left_max_col = col;
+        }
+    }
+
+    // 右最长白列：右→左扫描，取连续白点数最多的列（最右的赛道列）
+    int16 right_max_count = 0, right_max_col = mid;
+    for (col = MC_IMAGE_W - 1; col >= 0; col--) {
+        if (col_white_count[col] > right_max_count) {
+            right_max_count = col_white_count[col];
+            right_max_col = col;
+        }
+    }
+
+    // 逐行找左右边界
+    int16 valid_count = 0;
+    for (row = 0; row < MC_IMAGE_H; row++) {
+        int16 left = 0, right = MC_IMAGE_W - 1;
+        uint8 found_left = 0, found_right = 0;
+        uint8 boundary_left = 0, boundary_right = 0;
+
+        // 左边界：从 left_max_col 向左找「白→黑」跳变
+        for (col = left_max_col; col >= 1; col--) {
+            if (binary[row][col] > threshold && binary[row][col - 1] <= threshold) {
+                left = col;
+                found_left = 1;
+                boundary_left = 1;
+                break;
+            }
+        }
+        // 如果 left_max_col 一路走到底没找到（全黑），尝试往右找
+        if (!found_left) {
+            for (col = left_max_col; col < right_max_col; col++) {
+                if (binary[row][col] > threshold) {
+                    left = col;
+                    found_left = 1;
+                    break;
+                }
+            }
+        }
+
+        // 右边界：从 right_max_col 向右找「白→黑」跳变
+        for (col = right_max_col; col < MC_IMAGE_W - 1; col++) {
+            if (binary[row][col] > threshold && binary[row][col + 1] <= threshold) {
+                right = col;
+                found_right = 1;
+                boundary_right = 1;
+                break;
+            }
+        }
+        // 如果 right_max_col 一路走到底没找到，尝试往左找
+        if (!found_right) {
+            for (col = right_max_col; col > left_max_col; col--) {
+                if (binary[row][col] > threshold) {
+                    right = col;
+                    found_right = 1;
+                    break;
+                }
+            }
+        }
+
+        if (found_left && found_right && right > left) {
+            g_left_edge[row]  = left;
+            g_right_edge[row] = right;
+            g_center_line[row] = (left + right) / 2;
+            valid_count++;
+        } else if (row > 0) {
+            g_left_edge[row]  = g_left_edge[row - 1];
+            g_right_edge[row] = g_right_edge[row - 1];
+            g_center_line[row] = g_center_line[row - 1];
+        } else {
+            g_left_edge[row]  = mid;
+            g_right_edge[row] = mid;
+            g_center_line[row] = mid;
+        }
+        g_boundary_left[row] = boundary_left;
+        g_boundary_right[row] = boundary_right;
+    }
+
+    // ─────────── 场景优化：十字路口检测与补线 ───────────
+    Scene_FindCrossTurnPoint();
+    Scene_CrossLineRepair();
+
+    // ── 判断是否丢线 ──
+    // 120 行之中，找到左右边的行数不到 30（120/4）= 认为丢线了
+    g_line_valid = (valid_count >= MC_IMAGE_H / 4) ? 1 : 0;
+    if (!g_line_valid) return;    // 丢线了就不算偏差了，直接返回
+
+    // ─────────── 第四步：算偏差 ───────────
+    /*
+     * 偏差 = 图像正中间（列 94） 减去  中线平均位置
+     *
+     * 因为我们只用靠近车的部分（底部 40 行）来算，
+     * 远处的不看——远处的弯道信息不准，近处的才可靠。
+     *
+     * 比如：底部 40 行的中线平均在列 100，说明车道偏右
+     *       偏差 = 94 - 100 = -6（负值 = 车偏右）
+     */
+    #define MC_NEAR_ROWS 40        // 只看底部 40 行（近处）
+    int16 near_start = MC_IMAGE_H - MC_NEAR_ROWS;  // 从第 80 行开始
+    if (near_start < 0) near_start = 0;
+    int32 sum = 0;
+    int16 cnt = 0;
+    for (row = near_start; row < MC_IMAGE_H; row++) {
+        sum += g_center_line[row];   // 累加中线的列号
+        cnt++;
+    }
+    if (cnt > 0) {
+        // 原始偏差 = 图像中心(94) - 中线平均位置
+        g_raw_deviation = (int16)(MC_IMAGE_W / 2 - sum / cnt);
+    }
+
+    // ─────────── 第五步：一阶低通滤波 ───────────
+    /*
+     * 作用：让偏差变化平滑，不要一帧跳很大
+     * 新偏差 = 0.7 × 旧偏差 + 0.3 × 新算出的偏差
+     * 相当于慢慢"靠向"新值，而不是直接跳过去
+     */
+    g_deviation = (int16)(g_deviation * 0.7f + g_raw_deviation * 0.3f);
+}
+
+// ==================== IMU ====================
+
+static void mc_imu_read(void) {
+    if (!imu_init_ok) return;
+
+    imu660ra_get_gyro();
+    imu660ra_get_acc();
+    imu660_data.acc_x  = imu660ra_acc_transition(imu660ra_acc_x);
+    imu660_data.acc_y  = imu660ra_acc_transition(imu660ra_acc_y);
+    imu660_data.acc_z  = imu660ra_acc_transition(imu660ra_acc_z);
+    imu660_data.gyro_x = imu660ra_gyro_transition(imu660ra_gyro_x);
+    imu660_data.gyro_y = imu660ra_gyro_transition(imu660ra_gyro_y);
+    imu660_data.gyro_z = imu660ra_gyro_transition(imu660ra_gyro_z);
+
+    imu660_calculate(0.01f);
+    g_roll  = imu660_data.roll;
+    g_pitch = imu660_data.pitch;
+    g_yaw   = imu660_data.yaw;
+    g_gyro_z = imu660_data.gyro_z;
+}
+
+// ==================== 转向控制 ====================
+
+#define MC_K_DAMP            (0.08f)
+#define MC_MAX_STEER         (70.0f)
+#define MC_PITCH_THRESH_UP   (5.0f)
+#define MC_PITCH_THRESH_DOWN (-5.0f)
+#define MC_PITCH_COMP_UP     (15)
+#define MC_PITCH_COMP_DOWN   (10)
+#define MC_DEV_THRESH        (18)
+
+static void mc_steering_control(void) {
+    int16 base_speed = g_cruise_speed;
+    float steer;
+    int16 left, right;
+
+    // 坡道速度补偿
+    if      (g_pitch > MC_PITCH_THRESH_UP)   base_speed += MC_PITCH_COMP_UP;
+    else if (g_pitch < MC_PITCH_THRESH_DOWN) base_speed -= MC_PITCH_COMP_DOWN;
+
+    // 弯道减速
+    int16 abs_dev = g_deviation; if (abs_dev < 0) abs_dev = -abs_dev;
+    if (g_line_valid && abs_dev > MC_DEV_THRESH) base_speed -= g_curve_slow;
+
+    // 丢线停车
+    if (!g_line_valid) base_speed = 0;
+
+    base_speed = clamp_i16(base_speed, 0, 100);
+
+    // 转向 = P * 偏差 - D * 陀螺仪
+    steer = g_k_steer * (float)g_deviation - MC_K_DAMP * g_gyro_z;
+    if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
+    if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
+
+    // 差速输出
+    left  = (int16)((float)base_speed - steer);
+    right = (int16)((float)base_speed + steer);
+
+    // 等比限幅
+    int16 peak = left > 0 ? left : -left;
+    if (right > peak) peak = right;
+    if (-right > peak) peak = -right;
+    if (peak > 100) { left = (int16)((int32)left * 100 / peak); right = (int16)((int32)right * 100 / peak); }
+
+    left  = clamp_i16(left,  -100, 100);
+    right = clamp_i16(right, -100, 100);
+
+    g_motor_left  = left;
+    g_motor_right = right;
+    motor_set_speed(MOTOR_1, left);
+    motor_set_speed(MOTOR_2, right);
+}
+
+// ==================== 公开接口 ====================
+
+void MotionControl_Init(void) {
+    motor_init();
+    mt9v03x_init();
+    imu_init_ok = (imu660ra_init() == 0);
+
+    g_deviation     = 0;
+    g_raw_deviation = 0;
+    g_line_valid    = 0;
+    g_roll = g_pitch = g_yaw = 0.0f;
+    g_gyro_z = 0.0f;
+    g_motor_left = g_motor_right = 0;
+
+    for (int16 i = 0; i < MC_IMAGE_H; i++) {
+        g_left_edge[i]  = MC_IMAGE_W / 2;
+        g_right_edge[i] = MC_IMAGE_W / 2;
+        g_center_line[i] = MC_IMAGE_W / 2;
+    }
+}
+
+void MotionControl_ProcessFrame(void) {
+    if (mt9v03x_finish_flag) {
+        mt9v03x_finish_flag = 0;
+        DVP->CR0 &= ~0x01;
+        mc_image_process();
+        DVP->CR0 |= 0x01;
+    }
+}
+
+void MotionControl_ControlTick(void) {
+    mc_imu_read();
+    mc_steering_control();
+}
+
+void MotionControl_Update(void) {
+    MotionControl_ControlTick();
+}
+
+void MotionControl_Stop(void) {
+    g_motor_left = g_motor_right = 0;
+    motor_stop_all();
+}
+
+int16 MotionControl_GetDeviation(void) {
+    return g_deviation;
+}
+
+void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw) {
+    if (roll)  *roll  = g_roll;
+    if (pitch) *pitch = g_pitch;
+    if (yaw)   *yaw   = g_yaw;
+}
+
+void MotionControl_GetMotorOutput(int16 *left, int16 *right) {
+    if (left)  *left  = g_motor_left;
+    if (right) *right = g_motor_right;
+}
+
+// ==================== 调参接口 ====================
+
+void MotionControl_SetCruiseSpeed(int16 speed) {
+    speed = clamp_i16(speed, 0, 100);
+    g_mc_cruise_speed = speed;
+    g_cruise_speed = speed;
+}
+void MotionControl_SetKSteer(float k) {
+    if (k < 0.01f) k = 0.01f;
+    if (k > 2.0f)  k = 2.0f;
+    g_mc_k_steer = k;
+    g_k_steer = k;
+}
+void MotionControl_SetCurveSlow(int16 slow) {
+    slow = clamp_i16(slow, 0, 40);
+    g_mc_curve_slow = slow;
+    g_curve_slow = slow;
+}
+void MotionControl_ApplyParams(void) {
+    MotionControl_SetCruiseSpeed(g_mc_cruise_speed);
+    MotionControl_SetKSteer(g_mc_k_steer);
+    MotionControl_SetCurveSlow(g_mc_curve_slow);
+}

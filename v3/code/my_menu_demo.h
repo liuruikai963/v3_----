@@ -1,0 +1,29 @@
+/*
+ * Author: LiuRuiKai
+ * Date: 2026-07-07
+ *
+ * my_menu_demo.h
+ *
+ *  Created on: 2026年7月6日
+ */
+
+#ifndef CODE_MY_MENU_DEMO_H_
+#define CODE_MY_MENU_DEMO_H_
+
+#include "menu.h"
+
+extern struct page main_page;
+extern struct page speed_page;
+extern struct page data_page;
+extern struct page test_page;
+
+extern int16 demo;
+
+void menu_demo_init(void);
+void imu_page_update(void);      // 刷新 imu660ra 页面的显示变量，main 循环中调用
+void demo_load_from_sd(void);
+void demo_save_to_sd(void);
+void camera_start_display(void);
+
+
+#endif /* CODE_MY_MENU_DEMO_H_ */

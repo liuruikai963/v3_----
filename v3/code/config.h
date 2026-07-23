@@ -1,0 +1,51 @@
+/*
+ * config.h
+ *
+ *  Created on: 2026年5月3日
+ *      Author: 27277
+ *
+ * 全局变量声明和类型定义
+ */
+
+#ifndef CODE_CONFIG_H_
+#define CODE_CONFIG_H_
+
+#include "zf_common_headfile.h"
+
+// IMU 数据结构体
+typedef struct {
+    float acc_x;   // 加速度X
+    float acc_y;   // 加速度Y
+    float acc_z;   // 加速度Z
+
+    float gyro_x;  // 陀螺仪X
+    float gyro_y;  // 陀螺仪Y
+    float gyro_z;  // 陀螺仪Z
+
+    float yaw;     // 偏航角
+    float roll;    // 翻滚角
+    float pitch;   // 俯仰角
+
+} tag_IMU_T;
+
+// 显示相关
+extern volatile vuint8 mt9v03x_finish_flag;
+extern uint8 mt9v03x_image[MT9V03X_H][MT9V03X_W];
+extern uint8 mt9v03x_init_flag;
+extern uint8 display_mode;
+
+
+// IMU
+extern tag_IMU_T   imu660_data;
+extern uint8       imu_init_ok;
+
+// 运动控制参数（运行时可变，Flash 持久化）
+extern int16  g_mc_cruise_speed;
+extern float  g_mc_k_steer;
+extern int16  g_mc_curve_slow;
+
+// MC 参数 Flash 存储
+void mc_param_load_from_flash(void);
+void mc_param_save_to_flash(void);
+
+#endif /* CODE_CONFIG_H_ */
