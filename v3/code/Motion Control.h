@@ -30,6 +30,8 @@ extern int16 g_right_edge[];
 extern int16 g_center_line[];
 extern uint8 g_boundary_left[];
 extern uint8 g_boundary_right[];
+extern int16 g_left_max_white_count;   // 左最长白列从图像底部连续向上的白点数
+extern int16 g_right_max_white_count;  // 右最长白列从图像底部连续向上的白点数
 
 /*===========================================================================
  * 公开接口

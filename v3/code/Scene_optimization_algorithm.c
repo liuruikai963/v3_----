@@ -50,9 +50,11 @@ static int16 sc_abs(int16 v) {
  * 图像坐标：row=0 在顶部（远处），row=H-1 在底部（近处）。
  * 缺口前一行是上拐点，缺口后一行是下拐点，因此 upper < lower。
  */
-static uint8 find_missing_pair(const uint8 *valid, int16 *upper, int16 *lower)
+static uint8 find_missing_pair(const uint8 *valid, int16 valid_start,
+                               int16 *upper, int16 *lower)
 {
-    int16 row = 1;
+    // 最长白列长度 L 对应有效行 [H-L, H-1]；跳过它上方的黑色无效区域。
+    int16 row = valid_start + 1;
     int16 best_len = 0;
     *upper = 0;
     *lower = 0;
@@ -223,6 +225,14 @@ static void run(int type, int16 startline, int16 endline, float b, float a)
 void Scene_FindCrossTurnPoint(void)
 {
     int16 i, H = MC_IMAGE_H, W = MC_IMAGE_W;
+    int16 left_start = H - g_left_max_white_count;
+    int16 right_start = H - g_right_max_white_count;
+
+    // 防止异常长度造成数组越界；start 是最长白列在图像中的最上方行号。
+    if (left_start < 0) left_start = 0;
+    else if (left_start >= H) left_start = H - 1;
+    if (right_start < 0) right_start = 0;
+    else if (right_start >= H) right_start = H - 1;
 
     // 复位所有拐点标志和坐标
     l_down_flag = 0; r_down_flag = 0;
@@ -231,14 +241,17 @@ void Scene_FindCrossTurnPoint(void)
     righty[0] = 0; righty[1] = 0;
 
     // 优先使用“真实边界连续缺口”确定四个端点，避免把横向支路边缘当成拐点。
-    l_up_flag = l_down_flag = find_missing_pair(g_boundary_left, &lefty[1], &lefty[0]);
-    r_up_flag = r_down_flag = find_missing_pair(g_boundary_right, &righty[1], &righty[0]);
+    l_up_flag = l_down_flag = find_missing_pair(
+        g_boundary_left, left_start, &lefty[1], &lefty[0]);
+    r_up_flag = r_down_flag = find_missing_pair(
+        g_boundary_right, right_start, &righty[1], &righty[0]);
 
     // =================== 左下拐点 ===================
     // 前提：行0/1/3的左边界都正常找到（不丢线）
     if (!l_down_flag && g_boundary_left[MC_IMAGE_H - 1]
         && g_boundary_left[MC_IMAGE_H - 2] && g_boundary_left[MC_IMAGE_H - 4]) {
-        for (i = 1; i < H - 2; i++) {
+        // i-1 也必须处于左最长白列覆盖范围，避免在上方黑区找到假拐点。
+        for (i = left_start + 1; i < H - 2; i++) {
             if (sc_abs(g_left_edge[i] - g_left_edge[i - 1]) < 5       // i-1与i稳定
              && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 5       // i与i+1稳定
              && (g_left_edge[i + 2] - g_left_edge[i + 1]) > 3         // ← 向右突变！
@@ -257,7 +270,8 @@ void Scene_FindCrossTurnPoint(void)
     // =================== 右下拐点 ===================
     if (!r_down_flag && g_boundary_right[MC_IMAGE_H - 1]
         && g_boundary_right[MC_IMAGE_H - 2] && g_boundary_right[MC_IMAGE_H - 4]) {
-        for (i = 1; i < H - 2; i++) {
+        // 右侧使用自己的最长白列长度，不能与左侧共用固定 H-2 全图范围。
+        for (i = right_start + 1; i < H - 2; i++) {
             if (sc_abs(g_right_edge[i] - g_right_edge[i - 1]) < 5
              && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 5
              && (g_right_edge[i + 2] - g_right_edge[i + 1]) < -3      // ← 向左突变！
@@ -274,7 +288,7 @@ void Scene_FindCrossTurnPoint(void)
     }
 
     // =================== 左上拐点 ===================
-    for (i = 1; !l_up_flag && i < H - 2; i++) {
+    for (i = left_start + 1; !l_up_flag && i < H - 2; i++) {
         if ((g_left_edge[i] - g_left_edge[i - 1]) < -3                 // ← 向左突变！
          && sc_abs(g_left_edge[i + 1] - g_left_edge[i]) < 4           // 之后稳定
          && sc_abs(g_left_edge[i + 2] - g_left_edge[i + 1]) < 4
@@ -290,7 +304,7 @@ void Scene_FindCrossTurnPoint(void)
     }
 
     // =================== 右上拐点 ===================
-    for (i = 1; !r_up_flag && i < H - 2; i++) {
+    for (i = right_start + 1; !r_up_flag && i < H - 2; i++) {
         if ((g_right_edge[i] - g_right_edge[i - 1]) > 3                // ← 向右突变！
          && sc_abs(g_right_edge[i + 1] - g_right_edge[i]) < 4
          && sc_abs(g_right_edge[i + 2] - g_right_edge[i + 1]) < 4

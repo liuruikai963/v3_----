@@ -24,6 +24,8 @@ int16 g_right_edge[MC_IMAGE_H];
 int16 g_center_line[MC_IMAGE_H];
 uint8 g_boundary_left[MC_IMAGE_H];    // 逐行：左边界是否由跳变找到（1=是）
 uint8 g_boundary_right[MC_IMAGE_H];   // 逐行：右边界是否由跳变找到（1=是）
+int16 g_left_max_white_count;         // 左最长白列长度，供十字拐点限制搜索范围
+int16 g_right_max_white_count;        // 右最长白列长度，供十字拐点限制搜索范围
 static int16 g_deviation;           // 滤波后偏差
 static int16 g_raw_deviation;       // 原始偏差
 static uint8 g_line_valid;
@@ -168,22 +170,29 @@ static void mc_image_process(void) {
     }
 
     // 左最长白列：左→右扫描，取连续白点数最多的列（最左的赛道列）
-    int16 left_max_count = 0, left_max_col = mid;
+    int16 left_max_col = mid;
+    g_left_max_white_count = 0;
     for (col = 0; col < MC_IMAGE_W; col++) {
-        if (col_white_count[col] > left_max_count) {
-            left_max_count = col_white_count[col];
+        if (col_white_count[col] > g_left_max_white_count) {
+            g_left_max_white_count = col_white_count[col];
             left_max_col = col;
         }
     }
 
     // 右最长白列：右→左扫描，取连续白点数最多的列（最右的赛道列）
-    int16 right_max_count = 0, right_max_col = mid;
+    int16 right_max_col = mid;
+    g_right_max_white_count = 0;
     for (col = MC_IMAGE_W - 1; col >= 0; col--) {
-        if (col_white_count[col] > right_max_count) {
-            right_max_count = col_white_count[col];
+        if (col_white_count[col] > g_right_max_white_count) {
+            g_right_max_white_count = col_white_count[col];
             right_max_col = col;
         }
     }
+
+    // 长度 L 是从底部连续向上的白点数，因此有效行起点为 H-L。
+    // 起点上方已经被黑色截断，不能再扫描更上方可能出现的孤立白块。
+    int16 left_valid_start = MC_IMAGE_H - g_left_max_white_count;
+    int16 right_valid_start = MC_IMAGE_H - g_right_max_white_count;
 
     // 逐行找左右边界
     int16 valid_count = 0;
@@ -192,13 +201,15 @@ static void mc_image_process(void) {
         uint8 found_left = 0, found_right = 0;
         uint8 boundary_left = 0, boundary_right = 0;
 
-        // 左边界：从 left_max_col 向左找「白→黑」跳变
-        for (col = left_max_col; col >= 1; col--) {
-            if (binary[row][col] > threshold && binary[row][col - 1] <= threshold) {
-                left = col;
-                found_left = 1;
-                boundary_left = 1;
-                break;
+        // 左侧只在左最长白列连续覆盖的行内搜线，避免越过黑区扫描上方白块。
+        if (row >= left_valid_start) {
+            for (col = left_max_col; col >= 1; col--) {
+                if (binary[row][col] > threshold && binary[row][col - 1] <= threshold) {
+                    left = col;
+                    found_left = 1;
+                    boundary_left = 1;
+                    break;
+                }
             }
         }
         // 向左没有找到真实跳变时，左边界保持屏幕左侧 0；仍记为丢线。
@@ -207,13 +218,15 @@ static void mc_image_process(void) {
             found_left = 1;
         }
 
-        // 右边界：从 right_max_col 向右找「白→黑」跳变
-        for (col = right_max_col; col < MC_IMAGE_W - 1; col++) {
-            if (binary[row][col] > threshold && binary[row][col + 1] <= threshold) {
-                right = col;
-                found_right = 1;
-                boundary_right = 1;
-                break;
+        // 右侧同理，使用右最长白列自己的有效范围。
+        if (row >= right_valid_start) {
+            for (col = right_max_col; col < MC_IMAGE_W - 1; col++) {
+                if (binary[row][col] > threshold && binary[row][col + 1] <= threshold) {
+                    right = col;
+                    found_right = 1;
+                    boundary_right = 1;
+                    break;
+                }
             }
         }
         // 向右没有找到真实跳变时，右边界保持屏幕右侧；仍记为丢线。
