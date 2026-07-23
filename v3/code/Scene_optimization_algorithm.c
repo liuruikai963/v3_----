@@ -279,7 +279,7 @@ void Scene_CrossLineRepair(void)
         // 采样4点拟合左边界直线：左下拐点前2行、左下拐点、左上拐点、左上拐点后2行
         advanced_regression(1, lefty[0] - 2, lefty[0], lefty[1], lefty[1] + 2);
         printf("[Scene] 左斜率 B=%.2f  截距 A=%.2f\r\n", parameterB, parameterA);
-        run(1, lefty[0], lefty[1], parameterB, parameterA);
+        run(1, lefty[1], lefty[0], parameterB, parameterA);
         flagl = 1;
     }
 
@@ -287,7 +287,7 @@ void Scene_CrossLineRepair(void)
     if (righty[0] >= 2 && righty[1] >= 2 && !sc_guai) {
         advanced_regression(2, righty[0] - 2, righty[0], righty[1], righty[1] + 2);
         printf("[Scene] 右斜率 B=%.2f  截距 A=%.2f\r\n", parameterB, parameterA);
-        run(2, righty[0], righty[1], parameterB, parameterA);
+        run(2, righty[1], righty[0], parameterB, parameterA);
         flagr = 1;
     }
 
@@ -295,7 +295,7 @@ void Scene_CrossLineRepair(void)
     if ((r_down_flag || l_down_flag) && !sc_guai) {
         if (flagl && !flagr) {
             // 只补了左边界 → 用左边界拟合的中线延伸
-            run(0, lefty[0], lefty[1], parameterB, parameterA);
+            run(0, lefty[1], lefty[0], parameterB, parameterA);
             printf("[Scene] 入十字前拉线(左) a=%d\r\n", sc_a);
             // 二次扫线时延伸到图像顶部和底部
             if (sc_abu >= 3) {
@@ -304,7 +304,7 @@ void Scene_CrossLineRepair(void)
             }
         } else {
             // 有右边界 → 用右边界拟合的中线延伸
-            run(0, righty[0], righty[1], parameterB, parameterA);
+            run(0, righty[1], righty[0], parameterB, parameterA);
             printf("[Scene] 入十字前拉线(右) a=%d\r\n", sc_a);
             if (sc_abu >= 3) {
                 run(0, 0, righty[0], parameterB, parameterA);
