@@ -46,7 +46,7 @@ static uint8 mc_param_values_valid(float speed, float k_steer, float curve_slow,
     if(speed < 0.0f || speed > 100.0f) return 0;
     if(k_steer < 0.01f || k_steer > 2.0f) return 0;
     if(curve_slow < 0.0f || curve_slow > 100.0f) return 0;
-    if(near_rows < 5.0f || near_rows > (float)MT9V03X_H) return 0;
+    if(near_rows < 1.0f || near_rows > (float)MT9V03X_H) return 0;
     return 1;
 }
 

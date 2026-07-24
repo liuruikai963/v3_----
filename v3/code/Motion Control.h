@@ -121,6 +121,7 @@ void MotionControl_SetKSteer(float k);            // 设置转向 P 系数（步
 void MotionControl_SetCruiseSpeed(int16 speed);
 void MotionControl_SetCurveSlow(int16 slow);
 void MotionControl_SetNearRows(int16 rows);
+void MotionControl_SetOutTrackRows(int16 rows);
 
 // 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）
 void MotionControl_ApplyParams(void);

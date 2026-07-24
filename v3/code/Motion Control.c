@@ -17,7 +17,8 @@
 static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
 static int16   g_curve_slow   = 20;     // 弯道减速比例系数（0~100）
-static int16   g_near_rows    = 40;      // 算偏差时看底部多少行
+static int16   g_near_rows    = 35;      // 取底部第几行（单行）算偏差
+static int16   g_out_track_rows = 5;     // 底部几行全黑则判定冲出赛道
 
 // 图像 — 公开给 Scene 模块读取
 int16 g_left_edge[MC_IMAGE_H];
@@ -63,7 +64,7 @@ static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
  *   每个像素是一个灰度值 0~255（0=全黑, 255=全白）
  *
  * 输出：g_deviation（偏差）
- *   正 = 车偏左（中线偏右），负 = 车偏右（中线偏左）
+ *   负 = 车偏左（中线偏右），正 = 车偏右（中线偏左）
  *   0 = 完美居中
  */
 static void mc_image_process(void) {
@@ -262,41 +263,40 @@ static void mc_image_process(void) {
     // Scene_FindCrossTurnPoint();
     // Scene_CrossLineRepair();
 
-    // ── 判断是否丢线 ──
-    // 120 行之中，找到左右边的行数不到 30（120/4）= 认为丢线了
-    g_line_valid = (valid_count >= MC_IMAGE_H / 4) ? 1 : 0;
-    if (!g_line_valid) return;    // 丢线了就不算偏差了，直接返回
+    // ── 判断是否冲出赛道 ──
+    // 找所有列中底部连续白点最长的，如果没有一列的白点 ≥ g_out_track_rows，则底部全黑 → 冲出赛道。
+    // 十字路口（全白）时 col_white_count 很大 → 不会误判。
+    {
+        int16 max_bottom_white = 0;
+        for (col = 0; col < MC_IMAGE_W; col++) {
+            if (col_white_count[col] > max_bottom_white)
+                max_bottom_white = col_white_count[col];
+        }
+        g_line_valid = (max_bottom_white >= g_out_track_rows) ? 1 : 0;
+    }
+    if (!g_line_valid) return;    // 冲出赛道了就不算偏差了，直接返回
 
-    // ─────────── 第四步：算偏差 ───────────
+    // ─────────── 第四步：算偏差（单行）───────────
     /*
-     * 偏差 = 图像正中间（列 94） 减去  中线平均位置
+     * 偏差 = 图像正中间（列 94） 减去  底部第 g_near_rows 行的中线列号
+     * 只取离小车最近的那一行，不做平均。
      *
-     * 因为我们只用靠近车的部分（底部 40 行）来算，
-     * 远处的不看——远处的弯道信息不准，近处的才可靠。
-     *
-     * 比如：底部 40 行的中线平均在列 100，说明车道偏右
+     * 比如：底部第 35 行的中线在列 100，说明车道偏右
      *       偏差 = 94 - 100 = -6（负值 = 车偏右）
      */
-    int16 near_start = MC_IMAGE_H - g_near_rows;   // g_near_rows 决定看底部多少行
-    if (near_start < 0) near_start = 0;
-    int32 sum = 0;
-    int16 cnt = 0;
-    for (row = near_start; row < MC_IMAGE_H; row++) {
-        sum += g_center_line[row];   // 累加中线的列号
-        cnt++;
-    }
-    if (cnt > 0) {
-        // 原始偏差 = 图像中心(94) - 中线平均位置
-        g_raw_deviation = (int16)(MC_IMAGE_W / 2 - sum / cnt);
+    int16 dev_row = MC_IMAGE_H - g_near_rows;
+    if (dev_row < 0) dev_row = 0;
+    if (dev_row < MC_IMAGE_H) {
+        g_raw_deviation = (int16)(MC_IMAGE_W / 2 - g_center_line[dev_row]);
     }
 
     // ─────────── 第五步：一阶低通滤波 ───────────
     /*
      * 作用：让偏差变化平滑，不要一帧跳很大
-     * 新偏差 = 0.7 × 旧偏差 + 0.3 × 新算出的偏差
-     * 相当于慢慢"靠向"新值，而不是直接跳过去
+     * 新偏差 = 0.5 × 旧偏差 + 0.5 × 新算出的偏差
+     * 滤波响应比原来的 0.7/0.3 更快，减少弯道中的滞后感。
      */
-    g_deviation = (int16)(g_deviation * 0.7f + g_raw_deviation * 0.3f);
+    g_deviation = (int16)(g_deviation * 0.5f + g_raw_deviation * 0.5f);
 }
 
 // ==================== IMU ====================
@@ -354,9 +354,9 @@ static void mc_steering_control(void) {
     if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
     if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
 
-    // 差速输出：偏差>0(偏左) steer>0 → left慢/right快 → 右转修正
-    left  = (int16)((float)base_speed + steer);
-    right = (int16)((float)base_speed - steer);
+    // 差速输出：偏差>0(偏右) steer>0 → left慢/right快 → 左转修正
+    left  = (int16)((float)base_speed - steer);
+    right = (int16)((float)base_speed + steer);
 
     // 等比限幅
     int16 peak = left > 0 ? left : -left;
@@ -528,13 +528,19 @@ void MotionControl_SetCurveSlow(int16 slow) {
     g_curve_slow = slow;
 }
 void MotionControl_SetNearRows(int16 rows) {
-    rows = clamp_i16(rows, 5, MC_IMAGE_H);
+    rows = clamp_i16(rows, 1, MC_IMAGE_H);
     g_mc_near_rows = rows;
     g_near_rows = rows;
+}
+void MotionControl_SetOutTrackRows(int16 rows) {
+    rows = clamp_i16(rows, 1, MC_IMAGE_H);
+    g_mc_out_track_rows = rows;
+    g_out_track_rows = rows;
 }
 void MotionControl_ApplyParams(void) {
     MotionControl_SetCruiseSpeed(g_mc_cruise_speed);
     MotionControl_SetKSteer(g_mc_k_steer);
     MotionControl_SetCurveSlow(g_mc_curve_slow);
     MotionControl_SetNearRows(g_mc_near_rows);
+    MotionControl_SetOutTrackRows(g_mc_out_track_rows);
 }

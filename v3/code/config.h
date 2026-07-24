@@ -44,6 +44,7 @@ extern int16  g_mc_cruise_speed;
 extern float  g_mc_k_steer;
 extern int16  g_mc_curve_slow;
 extern int16  g_mc_near_rows;
+extern int16  g_mc_out_track_rows;
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

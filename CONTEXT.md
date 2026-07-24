@@ -1,6 +1,7 @@
 # 项目对话上下文 —— 智能车巡线系统
 
-> 最后一次更新：2026-07-20
+> 最后一次更新：2026-07-24
+> **提示**：每次重大修改后请在本文件末尾追加记录（日期 + 改了什么 + 原因），便于后续追溯。
 
 ---
 
@@ -105,15 +106,64 @@
 ├─ Data         → deviation / gyroZ / M1_PWM / M2_PWM（动态刷新）
 ├─ Camera       → 实时预览（Leave 退出后重新 init 摄像头恢复状态）
 ├─ Photo Record → Enter 切换录/停，Leave 退出
-└─ Download     → 显示帧数 → Enter 开始发送 → 进度条 → 完成
+├─ Download     → 显示帧数 → Enter 开始发送 → 进度条 → 完成
+├─ Motor Test   → 按键控制左右电机正反转（独立于巡线）
+└─ Steer Test   → 强制偏差 +/−20，验证转向方向（Exp/Act 对比）
 ```
 
 ---
 
 ## 6. 可调参数（OLED 菜单 / Flash 持久化）
 
-| 参数 | 变量 | 默认值 | 范围 |
-|---|---|---|---|
-| 巡航速度 | g_mc_cruise_speed | 60 | 0~100 |
-| 转向 P | g_mc_k_steer | 0.25 | 0.01~2.0 |
-| 弯道减速 | g_mc_curve_slow | 8 | 0~40 |
+| 参数 | 变量 | 默认值 | 范围 | 说明 |
+|---|---|---|---|---|---|
+| 巡航速度 | g_mc_cruise_speed | 13 | 0~100 | 直道基础占空比 |
+| 转向 P | g_mc_k_steer | 0.25 | 0.01~2.0 | 偏差→转向力放大倍数 |
+| 弯道减速比例 | g_mc_curve_slow | 20 | 0~100 | base -= abs(dev)×Slow/100 |
+| 近处行数 | g_mc_near_rows | 55 | 5~120 | 算偏差用底部多少行中线 |
+
+---
+
+## 6b. 转向控制公式
+
+```c
+// 第 352-355 行
+steer = g_k_steer * dev - MC_K_DAMP * gyro_z;
+left  = base + steer;   // 偏左→left更快→右转修正
+right = base - steer;
+```
+
+- K_DAMP = 0.04（减半，减少过弯推头）
+- 上限全部限制在 ±35
+
+---
+
+## 7. 丢线停车逻辑（2026-07-24 调整）
+
+```
+valid_count → 全图左右都真实找到的行数
+g_line_valid = (valid_count >= 120/6 = 20) → 否则停车
+
+停车：mc_steering_control() 中 base_speed = 0
+```
+
+旧阈值 H/4=30，弯道半边出画面易误停车。改 H/6=20 后更宽容。
+
+---
+
+## 8. 本会话改动记录 (2026-07-24)
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 添加 g_mc_near_rows 可调参数 | config.h/c, Motion Control.h/c, flash.c, my_menu_demo.c | OLED 菜单 + Flash 持久化 |
+| 转向方向修正 | Motion Control.c | left = base + steer, right = base - steer |
+| D 项符号修正 | Motion Control.c | `- D×gyro_z` → 阻尼正确 |
+| 弯道减速平滑化 | Motion Control.c | base -= abs(dev)×Slow/100 |
+| K_DAMP 减半 | Motion Control.c | 0.08 → 0.04 |
+| MCU 上限限幅 ±35 | Motion Control.c | base/left/right 全部 clamp 到 ±35 |
+| 丢线阈值放宽 | Motion Control.c | H/4 → H/6 |
+| 偏差滤波加快 | Motion Control.c | 0.7/0.3 → 0.5/0.5 |
+| NearRows 默认值 40→55 | Motion Control.c, config.c | 增加前瞻视野 |
+| Cruise 默认值 5→13 | Motion Control.c, config.c | 匹配实际使用范围 |
+| 添加 Steer Test 页面 | Motion Control.c/h, my_menu_demo.c | 强制偏差验证转向方向 |
+| 修正 Steer Test Act 显示 | my_menu_demo.c | L<R→Act:L 等 |
