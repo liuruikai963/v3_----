@@ -17,8 +17,8 @@
 static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
 static int16   g_curve_slow   = 20;     // 弯道减速比例系数（0~100）
-static int16   g_near_rows    = 35;      // 取底部第几行（单行）算偏差
-static int16   g_out_track_rows = 5;     // 底部几行全黑则判定冲出赛道
+static int16   g_near_rows    = 35;      // 取顶部第几行（单行）算偏差
+static int16   g_out_track_rows = 3;     // 顶部（近车）几行全黑则判定冲出赛道
 
 // 图像 — 公开给 Scene 模块读取
 int16 g_left_edge[MC_IMAGE_H];
@@ -64,7 +64,7 @@ static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
  *   每个像素是一个灰度值 0~255（0=全黑, 255=全白）
  *
  * 输出：g_deviation（偏差）
- *   负 = 车偏左（中线偏右），正 = 车偏右（中线偏左）
+ *   正 = 车偏左（中线偏右），负 = 车偏右（中线偏左）
  *   0 = 完美居中
  */
 static void mc_image_process(void) {
@@ -148,7 +148,7 @@ static void mc_image_process(void) {
 
     // ─────────── 最长白列搜线法 ───────────
     /*
-     * 第一步：每列从底部向上数连续白点
+     * 第一步：每列从顶部（row0，离车最近）向下（向远处）数连续白点
      * 第二步：找左右最长白列（确定赛道在底部的左右范围）
      * 第三步：逐行用"白→黑跳变"在最长白列范围内找边界
      * 中线 = (左 + 右) / 2
@@ -156,7 +156,7 @@ static void mc_image_process(void) {
     int16 col_white_count[MC_IMAGE_W];
     for (col = 0; col < MC_IMAGE_W; col++) {
         int16 cnt = 0;
-        for (row = MC_IMAGE_H - 1; row >= 0; row--) {
+        for (row = 0; row < MC_IMAGE_H; row++) {
             if (g_processed_image[row][col] > threshold) cnt++;
             else break;
         }
@@ -183,12 +183,12 @@ static void mc_image_process(void) {
         }
     }
 
-    // 长度 L 是从底部连续向上的白点数，因此有效行起点为 H-L。
-    // 起点上方已经被黑色截断，不能再扫描更上方可能出现的孤立白块。
-    int16 left_valid_start = MC_IMAGE_H - g_left_max_white_count;
-    int16 right_valid_start = MC_IMAGE_H - g_right_max_white_count;
+    // 长度 L 是从顶部（row0）向下（往远处）的连续白点数，因此有效行终点为 L。
+    // 终点更远的行已经被黑色截断，不能再扫描更远可能出现的高处白块。
+    int16 left_valid_end = g_left_max_white_count;
+    int16 right_valid_end = g_right_max_white_count;
 
-    // 逐行找左右边界
+    // 逐行找左右边界（row=0 最近 → row=119 最远）
     int16 valid_count = 0;
     for (row = 0; row < MC_IMAGE_H; row++)
     {
@@ -196,8 +196,8 @@ static void mc_image_process(void) {
         uint8 found_left = 0, found_right = 0;
         uint8 boundary_left = 0, boundary_right = 0;
 
-        // 左侧只在左最长白列连续覆盖的行内搜线，避免越过黑区扫描上方白块。
-        if (row >= left_valid_start) {
+        // 左侧只在左最长白列连续覆盖的行内搜线，避免越过黑区扫描远处白块。
+        if (row < left_valid_end) {
             for (col = left_max_col; col >= 1; col--) {
                 if (g_processed_image[row][col] > threshold
                     && g_processed_image[row][col - 1] <= threshold) {
@@ -215,7 +215,7 @@ static void mc_image_process(void) {
         }
 
         // 右侧同理，使用右最长白列自己的有效范围。
-        if (row >= right_valid_start) {
+        if (row < right_valid_end) {
             for (col = right_max_col; col < MC_IMAGE_W - 1; col++) {
                 if (g_processed_image[row][col] > threshold
                     && g_processed_image[row][col + 1] <= threshold) {
@@ -239,13 +239,12 @@ static void mc_image_process(void) {
             g_right_edge[row] = right;
             g_center_line[row] = (left + right) / 2;
         } else if (row > 0) {
-            // ── 该行没找到靠谱边界，但上面有上一行的数据 ──
-            // fallback：继承上一行的边界和中线值（保持连续性）
+            // ── 该行没找到靠谱边界，继承上一行（更靠近车）的数据 ──
             g_left_edge[row]  = g_left_edge[row - 1];
             g_right_edge[row] = g_right_edge[row - 1];
             g_center_line[row] = g_center_line[row - 1];
         } else {
-            // ── 第 0 行（最远处）也没找到边界 ──
+            // ── 第 0 行（最近处）也没找到边界 ──
             // 无上一行可继承，直接回到图像中心
             g_left_edge[row]  = mid;
             g_right_edge[row] = mid;
@@ -264,27 +263,32 @@ static void mc_image_process(void) {
     // Scene_CrossLineRepair();
 
     // ── 判断是否冲出赛道 ──
-    // 找所有列中底部连续白点最长的，如果没有一列的白点 ≥ g_out_track_rows，则底部全黑 → 冲出赛道。
-    // 十字路口（全白）时 col_white_count 很大 → 不会误判。
+    // 扫描 row[0] ~ row[g_out_track_rows-1] 全部像素，只要有一个白点就算有赛道。
+    // 全部黑色才判定冲出赛道。
     {
-        int16 max_bottom_white = 0;
-        for (col = 0; col < MC_IMAGE_W; col++) {
-            if (col_white_count[col] > max_bottom_white)
-                max_bottom_white = col_white_count[col];
+        uint8 near_valid = 0;
+        for (row = 0; row < g_out_track_rows; row++) {
+            for (col = 0; col < MC_IMAGE_W; col++) {
+                if (g_processed_image[row][col] > threshold) {
+                    near_valid = 1;
+                    break;
+                }
+            }
+            if (near_valid) break;
         }
-        g_line_valid = (max_bottom_white >= g_out_track_rows) ? 1 : 0;
+        g_line_valid = near_valid;
     }
     if (!g_line_valid) return;    // 冲出赛道了就不算偏差了，直接返回
 
     // ─────────── 第四步：算偏差（单行）───────────
     /*
-     * 偏差 = 图像正中间（列 94） 减去  底部第 g_near_rows 行的中线列号
+     * 偏差 = 图像正中间（列 94） 减去  顶部第 g_near_rows 行的中线列号
      * 只取离小车最近的那一行，不做平均。
      *
-     * 比如：底部第 35 行的中线在列 100，说明车道偏右
+     * 比如：顶部第 35 行的中线在列 100，说明车道偏右
      *       偏差 = 94 - 100 = -6（负值 = 车偏右）
      */
-    int16 dev_row = MC_IMAGE_H - g_near_rows;
+    int16 dev_row = g_near_rows - 1;
     if (dev_row < 0) dev_row = 0;
     if (dev_row < MC_IMAGE_H) {
         g_raw_deviation = (int16)(MC_IMAGE_W / 2 - g_center_line[dev_row]);
@@ -354,9 +358,9 @@ static void mc_steering_control(void) {
     if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
     if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
 
-    // 差速输出：偏差>0(偏右) steer>0 → left慢/right快 → 左转修正
-    left  = (int16)((float)base_speed - steer);
-    right = (int16)((float)base_speed + steer);
+    // 差速输出：偏差>0 steer>0 → left快/right慢 → 右转修正
+    left  = (int16)((float)base_speed + steer);
+    right = (int16)((float)base_speed - steer);
 
     // 等比限幅
     int16 peak = left > 0 ? left : -left;

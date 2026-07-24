@@ -17,4 +17,4 @@ int16  g_mc_cruise_speed  = 18;
 float  g_mc_k_steer       = 0.35f;
 int16  g_mc_curve_slow    = 15;
 int16  g_mc_near_rows     = 35;
-int16  g_mc_out_track_rows = 5;
+int16  g_mc_out_track_rows = 3;
