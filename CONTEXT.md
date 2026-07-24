@@ -1,7 +1,12 @@
 # 项目对话上下文 —— 智能车巡线系统
 
-> 最后一次更新：2026-07-24
+> 最后一次更新：2026-07-25
 > **提示**：每次重大修改后请在本文件末尾追加记录（日期 + 改了什么 + 原因），便于后续追溯。
+
+> **【自动记录规则】** 每次对算法、控制逻辑、参数体系、硬件配置进行重大修改后，
+> **必须**在 [`CHANGES.md`](file:///d:/MRS/project/summer/v3_修改引脚/CHANGES.md) 顶部追加一条记录，
+> 格式：`### YYYY-MM-DD HH:MM | 简述` + 改动详情表格。时间精确到小时。
+> CHANGES.md 按时间倒序排列（新 → 旧，顶部最新）。
 
 ---
 
@@ -18,6 +23,12 @@
 | ToF模块 | EXTI | A13 | — | — | 中断预留，未启用 |
 | A14 | — | — | — | — | 空闲可用 |
 
+### 电机引脚
+- 左电机正转：D1 / TIM10_PWM_MAP3_CH1
+- 左电机反转：D3 / TIM10_PWM_MAP3_CH2
+- 右电机正转：D7 / TIM10_PWM_MAP3_CH4
+- 右电机反转：D5 / TIM10_PWM_MAP3_CH3
+
 ### UART 分配原则
 - UART3 被 Debug 占用
 - ANO 协议（ano.c）若启用需避开 UART3，换到其他 UART（如 UART8 C4/C5）
@@ -25,145 +36,186 @@
 
 ---
 
-## 2. 文件改动清单
+## 2. 核心文件位置
 
-### 新建文件
-| 文件 | 说明 |
+| 路径 | 说明 |
 |---|---|
-| `v3/code/sd_recorder.c/h` | SD卡图像录制模块（原始扇区写入，从 1024 扇区开始） |
-| `v3/code/uart_downloader.c/h` | UART8 C4/C5 @ 921600 图像下载 |
-| `host_computer/scripts/sd_download_receiver.py` | PC 端串口接收还原 BMP |
-| `host_computer/download.bat` | 双击启动下载工具 |
-| `host_computer/algorithms/mycar_algorithm.py` | 精简版寻线算法（与 MCU 一致） |
-
-### 修改文件
-| 文件 | 改动 |
-|---|---|
-| `libraries/zf_common/zf_common_debug.h` | Debug 从 UART8→UART3 B10/B11 |
-| `v3/user/src/isr.c` | Debug 中断从 UART8 移到 USART3 |
-| `v3/user/src/main.c` | 集成 recorder_init + recorder_save_frame |
-| `v3/code/my_menu_demo.c/h` | 新增 Photo Record + Download 菜单 |
-| `v3/code/sd_recorder.h` | 导出 RECORDER_MAGIC 供 downloader 使用 |
-| `host_computer/main.py` | 导入 MyCar + 算法切换下拉框 + 动态控制分界线 |
-| `host_computer/algorithms/__init__.py` | 注册 MyCarLineFitAlgorithm |
-
-### 备份文件
-| 文件 | 说明 |
-|---|---|
-| `codex_backups/20260720_before_realtime_safety/` | 改动前的旧版本备份 |
+| `v3/code/Motion Control.c` | MCU 主算法（精简版，约 580 行） |
+| `v3/code/config.c/h` | 全局参数变量 |
+| `v3/code/flash.c` | Flash 参数持久化 |
+| `v3/code/my_menu_demo.c` | OLED 菜单 + Data 页面 |
+| `libraries/zf_device/zf_device_oled.c/h` | OLED 驱动（含自定义翻转函数） |
+| `D:\MRS\host_computer\` | **真正在用的上位机**（项目内副本已删除） |
+| `codex_backups/20260720_before_realtime_safety/` | 旧版备份 |
 
 ---
 
-## 3. 算法说明
+## 3. 算法说明（当前版本）
 
-### Motion Control.c（精简版，约 300 行）
-处理流程：
-1. **3×3 均值滤波** → 去噪
-2. **全局 Otsu** → 单阈值二值化（不分块）
-3. **中心向两侧寻线** → 每行从 col=94 向左/右找白→黑跳变
-4. **中线 = (左+右)/2** → 丢失行用上一行值
-5. **近处 40 行平均偏差** → 一阶低通滤波（系数 0.3）
-6. **P 控转向 + 陀螺阻尼** → `steer = k*dev - 0.08*gyro_z`
-7. **坡道补偿** → pitch>5° +15, pitch<-5° -10
-8. **弯道减速 + 丢线停车**
+### Motion Control.c 处理流程
 
-### 上位机算法
-- **PVC 原始算法**（CarLineFitAlgorithm）：完整版，分块 Otsu + 复杂寻线 + 十字路口检测
-- **MyCar 精简算法**（MyCarLineFitAlgorithm）：与 MCU 精简版逻辑一致
+1. **3×3 均值滤波** → 只处理 row 0~69（共 70 行）
+2. **全局 Otsu** → 基于这 70 行求阈值（更贴近近处赛道亮度）
+3. **最长白列搜线法** → 每列从 row 0 向下数连续白点 → 找左右最长白列 → 逐行白→黑跳变找边界
+4. **中线 = (左+右)/2**，丢失行继承上一行
+5. **出线检测** → 扫 row 0~(OutTrack-1) 任意位置有白点即有赛道，全黑才停车
+6. **单行取偏差** → 取顶部第 TargetRow 行中线，dev = 94 - center_line
+7. **一阶低通滤波** → `dev = 0.5*dev_old + 0.5*dev_raw`
+8. **转向控制** → 死区 → 曲率增益放大 → P×dev - D×gyro_z
+9. **差速输出** → left = base + steer, right = base - steer，等比限幅 ±35
 
-上位机左侧「图像」区域有算法切换下拉框，切换后自动重置并刷新。
+### 摄像头方向（旋转 180° 后）
+- **row 0 = 离车最近**（车头前方）
+- **row 69 = 算法处理的最远处**
+- 左右也镜像翻转
+
+### 算力优化
+- 只处理 70 行（原 120 行），节省约 42%
+- 新增 `MC_PROC_H = 70` 宏控制算法循环上限
+- 摄像头硬件缓冲区 `mt9v03x_image[120][188]` 不变
 
 ---
 
-## 4. 图像录制与下载流程
+## 4. OLED 菜单结构
+
+```
+首页:
+├─ Speed Tune   → Cruise / KSteer / TargetRow / OutTrack / DeadZone / [Save Flash]
+├─ Data         → deviation / gyroZ ctrl / Left Motor / Right Motor（动态刷新）
+├─ Camera       → 实时预览（70行，垂直翻转：row 0 在屏幕底部）
+├─ Photo Record → Enter 切换录/停，Leave 退出
+├─ Download     → 显示帧数 → Enter 开始发送 → 进度条 → 完成
+├─ Motor Test   → 按键控制左右电机正反转（独立于巡线）
+└─ Steer Test   → 强制偏差 +/−，验证转向方向
+```
+
+### OLED 显示特性
+- **垂直翻转**：调用 `oled_show_gray_image_flip()`，row 0 显示在屏幕底部，匹配人眼视觉
+- 该函数定义在 `libraries/zf_device/zf_device_oled.c`（公开 API）
+- 菜单库 `add_value()` 等仅支持 ASCII，不支持中文标签
+
+---
+
+## 5. 可调参数（OLED 菜单 / Flash 持久化）
+
+| 参数 | 变量 | 默认值 | 范围 | 说明 |
+|---|---|---|---|---|
+| 巡航速度 | g_mc_cruise_speed | 13 | 0~100 | 基础占空比（最终限幅 ±35） |
+| 转向 P | g_mc_k_steer | 0.25 | 0.01~2.0 | 偏差→转向力放大倍数 |
+| 目标行 | g_mc_near_rows | 35 | 1~70 | 取顶部第几行算偏差 |
+| 出线检测行数 | g_mc_out_track_rows | 3 | 1~70 | 底部几行全黑判出线 |
+| 转向死区 | g_mc_steer_deadzone | 3 | 0~20 | 偏差小于此像素不转向 |
+
+### Flash 存储
+- 缓冲区 `buf[7]`：[0]=cruise, [1]=k_steer, [2]=out_track, [3]=near_rows, [4]=version, [5]=checksum, [6]=magic
+- 旧的 `g_mc_curve_slow` 已删除（曲率模式不再降速，改为放大转向）
+
+---
+
+## 6. 转向控制公式
+
+```c
+// 曲率检测：row30 vs row60 的中线差
+curve_degree = |center_line[30] - center_line[60]|
+
+// 曲率增益
+if (curve_degree > 30)      curve_gain = 2.0   // 急弯
+else if (curve_degree > 15) curve_gain = 1.5   // 中弯
+else                        curve_gain = 1.0   // 直道
+
+// 死区
+if (|dev| < g_steer_deadzone) dev = 0
+
+// 转向力
+steer = curve_gain * g_k_steer * dev - MC_K_DAMP * gyro_z
+     = curve_gain * 0.25 * dev - 0.04 * gyro_z
+
+// 限幅 ±70
+steer = clamp(steer, -70, 70)
+
+// 差速输出
+left  = base + steer
+right = base - steer
+
+// 等比限幅到 ±35
+if (peak > 35) { left *= 35/peak; right *= 35/peak; }
+left  = clamp(left,  -35, 35)
+right = clamp(right, -35, 35)
+```
+
+### 转向方向（摄像头旋转 180° 后）
+- 偏差 > 0（车偏左）→ steer > 0 → left 加速 / right 减速 → **右转修正**
+- 偏差 < 0（车偏右）→ steer < 0 → left 减速 / right 加速 → **左转修正**
+
+---
+
+## 7. 出线检测逻辑（2026-07-25 新版）
+
+```
+扫 row 0 ~ row (OutTrack-1)（默认 0~2）的全部 188 列像素：
+  - 任意位置有白点（灰度 > Otsu阈值）→ g_line_valid = 1 → 正常巡线
+  - 全部黑色 → g_line_valid = 0 → base_speed = 0 停车
+```
+
+**优点**：
+- 不要求白点在同一列连续，分散白点也能识别
+- 十字路口（全白）不会误判
+- row 0 是黑但 row 1 是白时仍能正确识别
+
+---
+
+## 8. 图像录制与下载流程
 
 ### 录制
 1. MCU OLED 菜单 → **Photo Record** → 按 Enter 开始 → 跑一圈 → 按 Enter 停止
-2. Photo Record 页面是独立循环（不依赖 main 循环），内部自行处理帧和喂狗
-3. 降帧率：每 10 帧存 1 帧（约 5fps）
-4. SD 卡存储从扇区 1024 开始，首扇区为页头（magic + frame_count + 宽高）
+2. 降帧率：每 10 帧存 1 帧（约 5fps）
+3. SD 卡存储从扇区 1024 开始
 
 ### 下载
 1. WCH-LINK USB 线连电脑
 2. MCU OLED → **Download** → 按 Enter 发送
 3. PC 双击 `D:\MRS\host_computer\download.bat`
-4. 填串口号（设备管理器查看）→ 波特率默认 921600
-5. 输入命名标记 → 点「开始接收」
-6. 文件自动保存到 `D:\MRS\host_computer\sd_frames\{时间}_{命名}\`
-7. 完成后点「用上位机打开」→ 上位机加载回放
-
-### 传输时间
-- 20帧 @ 921600 ≈ 5秒
-- 150帧 @ 921600 ≈ 40秒
+4. 文件保存到 `D:\MRS\host_computer\sd_frames\{时间}_{命名}\`
 
 ---
 
-## 5. OLED 菜单结构
+## 9. 本会话改动记录
 
-```
-首页:
-├─ Speed Tune   → Cruise / KSteer / Slow / Save Flash
-├─ Data         → deviation / gyroZ / M1_PWM / M2_PWM（动态刷新）
-├─ Camera       → 实时预览（Leave 退出后重新 init 摄像头恢复状态）
-├─ Photo Record → Enter 切换录/停，Leave 退出
-├─ Download     → 显示帧数 → Enter 开始发送 → 进度条 → 完成
-├─ Motor Test   → 按键控制左右电机正反转（独立于巡线）
-└─ Steer Test   → 强制偏差 +/−20，验证转向方向（Exp/Act 对比）
-```
-
----
-
-## 6. 可调参数（OLED 菜单 / Flash 持久化）
-
-| 参数 | 变量 | 默认值 | 范围 | 说明 |
-|---|---|---|---|---|---|
-| 巡航速度 | g_mc_cruise_speed | 13 | 0~100 | 直道基础占空比 |
-| 转向 P | g_mc_k_steer | 0.25 | 0.01~2.0 | 偏差→转向力放大倍数 |
-| 弯道减速比例 | g_mc_curve_slow | 20 | 0~100 | base -= abs(dev)×Slow/100 |
-| 近处行数 | g_mc_near_rows | 55 | 5~120 | 算偏差用底部多少行中线 |
-
----
-
-## 6b. 转向控制公式
-
-```c
-// 第 352-355 行
-steer = g_k_steer * dev - MC_K_DAMP * gyro_z;
-left  = base + steer;   // 偏左→left更快→右转修正
-right = base - steer;
-```
-
-- K_DAMP = 0.04（减半，减少过弯推头）
-- 上限全部限制在 ±35
-
----
-
-## 7. 丢线停车逻辑（2026-07-24 调整）
-
-```
-valid_count → 全图左右都真实找到的行数
-g_line_valid = (valid_count >= 120/6 = 20) → 否则停车
-
-停车：mc_steering_control() 中 base_speed = 0
-```
-
-旧阈值 H/4=30，弯道半边出画面易误停车。改 H/6=20 后更宽容。
-
----
-
-## 8. 本会话改动记录 (2026-07-24)
+### 2026-07-25 改动
 
 | 改动 | 文件 | 详情 |
 |---|---|---|
-| 添加 g_mc_near_rows 可调参数 | config.h/c, Motion Control.h/c, flash.c, my_menu_demo.c | OLED 菜单 + Flash 持久化 |
-| 转向方向修正 | Motion Control.c | left = base + steer, right = base - steer |
-| D 项符号修正 | Motion Control.c | `- D×gyro_z` → 阻尼正确 |
-| 弯道减速平滑化 | Motion Control.c | base -= abs(dev)×Slow/100 |
-| K_DAMP 减半 | Motion Control.c | 0.08 → 0.04 |
-| MCU 上限限幅 ±35 | Motion Control.c | base/left/right 全部 clamp 到 ±35 |
-| 丢线阈值放宽 | Motion Control.c | H/4 → H/6 |
-| 偏差滤波加快 | Motion Control.c | 0.7/0.3 → 0.5/0.5 |
-| NearRows 默认值 40→55 | Motion Control.c, config.c | 增加前瞻视野 |
-| Cruise 默认值 5→13 | Motion Control.c, config.c | 匹配实际使用范围 |
-| 添加 Steer Test 页面 | Motion Control.c/h, my_menu_demo.c | 强制偏差验证转向方向 |
-| 修正 Steer Test Act 显示 | my_menu_demo.c | L<R→Act:L 等 |
+| 摄像头旋转 180° 适配 | Motion Control.c | col_white_count 扫描方向反转，有效行范围改 count，搜线条件改 row<valid_end，偏差取行改 near_rows-1，差速符号翻回 |
+| 出线逻辑重写 | Motion Control.c | 从"同列连续白点≥5"改为"扫 row 0~N-1 任意位置有白点"，避免分散白点误判 |
+| 曲率转向增益 | Motion Control.c | 新增 row30 vs row60 中线差检测，急弯×2.0、中弯×1.5、直道×1.0；删除旧的 base_speed 降速逻辑 |
+| 转向死区 | Motion Control.c, config, my_menu_demo | 新增 g_mc_steer_deadzone，OLED 可调 |
+| 陀螺仪低通滤波 | Motion Control.c | g_gyro_z 加一阶低通（α=0.3），抑制 D 项噪声 |
+| 算力优化 | Motion Control.c, Motion Control.h | 新增 MC_PROC_H=70，滤波/Otsu/搜线只处理 70 行，节省约 42% |
+| OLED 垂直翻转显示 | zf_device_oled.c/h, my_menu_demo.c | 新增 oled_show_gray_image_flip()，row 0 显示在屏幕底部 |
+| 参数清理 | config, flash, Motion Control, my_menu_demo | 删除 g_mc_curve_slow，Flash buf[2] 改存 out_track_rows |
+| 参数改名 | my_menu_demo.c | NearRows → TargetRow（OLED 不支持中文） |
+| 删除上位机副本 | host_computer_app/ | 项目内副本已删，真正上位机在 D:\MRS\host_computer |
+
+### 2026-07-24 改动（历史）
+
+| 改动 | 详情 |
+|---|---|
+| 添加 g_mc_near_rows 可调参数 | OLED 菜单 + Flash 持久化 |
+| 转向方向修正 | left = base + steer, right = base - steer |
+| 弯道减速平滑化 | base -= abs(dev)×Slow/100 |
+| K_DAMP 减半 | 0.08 → 0.04 |
+| MCU 上限限幅 ±35 | base/left/right 全部 clamp 到 ±35 |
+| 偏差滤波加快 | 0.7/0.3 → 0.5/0.5 |
+| 添加 Steer Test 页面 | 强制偏差验证转向方向 |
+
+---
+
+## 10. Git 提交历史（近期）
+
+```
+c3aef1e  上一个+只看70+oled显示反转
+62bb4a4  上一个+转弯分段+死区
+ffe8e43  修改为底部全黑为出线
+f78a260  修改冲出赛道为底部全黑色
+aa0d3e6  引脚正确有方向测试，但是转弯和出线有问题
+```
