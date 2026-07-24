@@ -54,9 +54,9 @@ void imu_page_update(void)
 // Speed Tune 参数修改回调：立即同步到 MotionControl 模块内部
 static void cruise_changed(void)  { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
 static void ksteer_changed(void)  { MotionControl_SetKSteer(g_mc_k_steer); }
-static void slow_changed(void)    { MotionControl_SetCurveSlow(g_mc_curve_slow); }
 static void near_rows_changed(void) { MotionControl_SetNearRows(g_mc_near_rows); }
 static void out_track_changed(void) { MotionControl_SetOutTrackRows(g_mc_out_track_rows); }
+static void deadzone_changed(void) { MotionControl_SetSteerDeadZone(g_mc_steer_deadzone); }
 
 // 保存运动控制参数到 Flash
 void mc_param_save_callback(void)
@@ -268,9 +268,9 @@ void menu_demo_init(void)
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
     add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
     add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
-    add_value(&speed_page, "Slow",     &g_mc_curve_slow,   1,     slow_changed);
     add_value(&speed_page, "NearRows", &g_mc_near_rows,    1,     near_rows_changed);
     add_value(&speed_page, "OutTrack", &g_mc_out_track_rows, 1,  out_track_changed);
+    add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 数据页（动态刷新，显示控制状态） ----

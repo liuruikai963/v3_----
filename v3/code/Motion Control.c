@@ -16,9 +16,9 @@
 // 控制参数默认值
 static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
-static int16   g_curve_slow   = 20;     // 弯道减速比例系数（0~100）
 static int16   g_near_rows    = 35;      // 取顶部第几行（单行）算偏差
 static int16   g_out_track_rows = 3;     // 顶部（近车）几行全黑则判定冲出赛道
+static int16   g_steer_deadzone = MC_STEER_DEADZONE_DEF;  // 转向死区
 
 // 图像 — 公开给 Scene 模块读取
 int16 g_left_edge[MC_IMAGE_H];
@@ -321,7 +321,8 @@ static void mc_imu_read(void) {
     g_roll  = imu660_data.roll;
     g_pitch = imu660_data.pitch;
     g_yaw   = imu660_data.yaw;
-    g_gyro_z = imu660_data.gyro_z;
+    // 陀螺仪低通滤波，抑制高频噪声
+    g_gyro_z = MC_GYRO_LPF_ALPHA * imu660_data.gyro_z + (1.0f - MC_GYRO_LPF_ALPHA) * g_gyro_z;
 }
 
 // ==================== 转向控制 ====================
@@ -334,6 +335,18 @@ static void mc_imu_read(void) {
 #define MC_PITCH_COMP_DOWN   (10)
 #define MC_DEV_THRESH        (18)
 
+// 曲率阈值（基于 row30 与 row60 的中线差值）
+#define MC_CURVE_SHARP       (30)    // |中线差| > 30 → 急弯 → 转向增益 ×2.0
+#define MC_CURVE_MILD        (15)    // |中线差| > 15 → 中弯 → 转向增益 ×1.5
+#define MC_CURVE_GAIN_SHARP  (2.0f)  // 急弯转向增益
+#define MC_CURVE_GAIN_MILD   (1.5f)  // 中弯转向增益
+#define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
+#define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
+// TODO: 后续可改为可调参数
+
+#define MC_STEER_DEADZONE_DEF (3)     // 转向死区默认值（像素），偏差绝对值 < 此值不转
+#define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
+
 static void mc_steering_control(void) {
     int16 base_speed = g_cruise_speed;
     float steer;
@@ -344,17 +357,32 @@ static void mc_steering_control(void) {
     if      (g_pitch > MC_PITCH_THRESH_UP)   base_speed += MC_PITCH_COMP_UP;
     else if (g_pitch < MC_PITCH_THRESH_DOWN) base_speed -= MC_PITCH_COMP_DOWN;
 
-    // 弯道减速：与偏差大小成正比，偏差越大减速越多（Smooth decay）
-    int16 abs_dev = eff_dev; if (abs_dev < 0) abs_dev = -abs_dev;
-    if (g_line_valid && abs_dev > 0) base_speed -= (int16)(abs_dev * g_curve_slow / 100.0f);
-
     // 丢线停车（测试模式跳过丢线判定）
     if (!g_steer_test_mode && !g_line_valid) base_speed = 0;
 
     base_speed = clamp_i16(base_speed, 0, 35);
 
-    // 转向 = P * 偏差 - D * 陀螺仪（D 项阻尼抑制摆动）
-    steer = g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
+    // 转向死区：偏差绝对值 < 死区阈值时不转向，避免直道微抖
+    {
+        int16 abs_dev = eff_dev; if (abs_dev < 0) abs_dev = -abs_dev;
+        if (abs_dev < g_steer_deadzone) eff_dev = 0;
+    }
+
+    // 曲率放大转向：取 row30 vs row60 中线差值估算弯道急缓，差值越大转向越猛
+    // TODO: 后续可改为可调参数
+    {
+        int16 near_mid = g_center_line[MC_CURVE_NEAR_ROW];
+        int16 far_mid  = g_center_line[MC_CURVE_FAR_ROW];
+        int16 curve_degree = near_mid - far_mid;
+        if (curve_degree < 0) curve_degree = -curve_degree;
+
+        float curve_gain = 1.0f;                     // 直道：正常转向
+        if (curve_degree > MC_CURVE_SHARP)     curve_gain = MC_CURVE_GAIN_SHARP;   // 急弯
+        else if (curve_degree > MC_CURVE_MILD) curve_gain = MC_CURVE_GAIN_MILD;    // 中弯
+
+        // 转向 = 曲率增益 × P × 偏差 - D × 陀螺仪
+        steer = curve_gain * g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
+    }
     if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
     if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
 
@@ -526,11 +554,6 @@ void MotionControl_SetKSteer(float k) {
     g_mc_k_steer = k;
     g_k_steer = k;
 }
-void MotionControl_SetCurveSlow(int16 slow) {
-    slow = clamp_i16(slow, 0, 100);
-    g_mc_curve_slow = slow;
-    g_curve_slow = slow;
-}
 void MotionControl_SetNearRows(int16 rows) {
     rows = clamp_i16(rows, 1, MC_IMAGE_H);
     g_mc_near_rows = rows;
@@ -541,10 +564,15 @@ void MotionControl_SetOutTrackRows(int16 rows) {
     g_mc_out_track_rows = rows;
     g_out_track_rows = rows;
 }
+void MotionControl_SetSteerDeadZone(int16 dz) {
+    dz = clamp_i16(dz, 0, 20);
+    g_mc_steer_deadzone = dz;
+    g_steer_deadzone = dz;
+}
 void MotionControl_ApplyParams(void) {
     MotionControl_SetCruiseSpeed(g_mc_cruise_speed);
     MotionControl_SetKSteer(g_mc_k_steer);
-    MotionControl_SetCurveSlow(g_mc_curve_slow);
     MotionControl_SetNearRows(g_mc_near_rows);
     MotionControl_SetOutTrackRows(g_mc_out_track_rows);
+    MotionControl_SetSteerDeadZone(g_mc_steer_deadzone);
 }

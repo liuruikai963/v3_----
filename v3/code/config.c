@@ -15,6 +15,6 @@ uint8       imu_init_ok = 0;
 // 运动控制参数（默认值，首次上电或 Flash 空白时使用）
 int16  g_mc_cruise_speed  = 18;
 float  g_mc_k_steer       = 0.35f;
-int16  g_mc_curve_slow    = 15;
 int16  g_mc_near_rows     = 35;
 int16  g_mc_out_track_rows = 3;
+int16  g_mc_steer_deadzone = 3;
