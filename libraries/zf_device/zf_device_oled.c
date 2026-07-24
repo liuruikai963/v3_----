@@ -544,6 +544,41 @@ void oled_show_binary_image (uint16 x, uint16 y, const uint8 *image, uint16 widt
 //              如果要显示二值化图像 直接修改最后一个参数为需要的二值化阈值即可
 //              如果要显示二值化图像 直接修改最后一个参数为需要的二值化阈值即可
 //-------------------------------------------------------------------------------------------------------------------
+void oled_show_gray_image_flip (uint16 x, uint16 y, const uint8 *image, uint16 width, uint16 height, uint16 dis_width, uint16 dis_height, uint8 threshold)
+{
+    // 垂直翻转显示：row 0 显示在底部，row height-1 显示在顶部。
+    zf_assert(128 > x);
+    zf_assert(8 > y);
+    zf_assert(NULL != image);
+
+    int16 i = 0, j = 0;
+    uint8 dat = 0;
+    uint32 width_index = 0, height_index = 0;
+
+    OLED_CS(0);
+    dis_height = dis_height - dis_height % 8;
+    for(j = 0; j < dis_height; j += 8)
+    {
+        oled_set_coordinate(x + 0, y + j / 8);
+        height_index = (height - 1) - j * height / dis_height;
+        for(i = 0; i < dis_width; i ++)
+        {
+            width_index = i * width / dis_width;
+            dat = 0;
+            if(*(image + (height_index - 0) * width + width_index) > threshold) dat |= 0x01;
+            if(*(image + (height_index - 1) * width + width_index) > threshold) dat |= 0x02;
+            if(*(image + (height_index - 2) * width + width_index) > threshold) dat |= 0x04;
+            if(*(image + (height_index - 3) * width + width_index) > threshold) dat |= 0x08;
+            if(*(image + (height_index - 4) * width + width_index) > threshold) dat |= 0x10;
+            if(*(image + (height_index - 5) * width + width_index) > threshold) dat |= 0x20;
+            if(*(image + (height_index - 6) * width + width_index) > threshold) dat |= 0x40;
+            if(*(image + (height_index - 7) * width + width_index) > threshold) dat |= 0x80;
+            oled_write_data(dat);
+        }
+    }
+    OLED_CS(1);
+}
+
 void oled_show_gray_image (uint16 x, uint16 y, const uint8 *image, uint16 width, uint16 height, uint16 dis_width, uint16 dis_height, uint8 threshold)
 {
     // 如果程序在输出了断言信息 并且提示出错位置在这里

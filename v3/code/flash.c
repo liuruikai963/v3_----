@@ -5,10 +5,10 @@
  *  存储位置：扇区63 页3（地址 0x0803FC00），共 1KB，远离程序代码区
  *
  *  缓冲区 buf[7] 布局（每元素 4 字节）：
- *    [0] = cruise_speed  (float)
- *    [1] = k_steer       (float)
- *    [2] = curve_slow    (float)
- *    [3] = near_rows     (float)
+ *    [0] = cruise_speed    (float)
+ *    [1] = k_steer         (float)
+ *    [2] = out_track_rows  (float)
+ *    [3] = near_rows       (float)
  *    [4] = version       (uint32)
  *    [5] = checksum      (uint32, 对 [0]~[3] 的 FNV-1a hash)
  *    [6] = magic         (uint32, 0xDEADBEEF 标记数据有效性)
@@ -40,12 +40,12 @@ static uint32 mc_param_checksum(void)
     return hash;
 }
 
-static uint8 mc_param_values_valid(float speed, float k_steer, float curve_slow, float near_rows)
+static uint8 mc_param_values_valid(float speed, float k_steer, float out_track, float near_rows)
 {
-    if(speed != speed || k_steer != k_steer || curve_slow != curve_slow || near_rows != near_rows) return 0;
+    if(speed != speed || k_steer != k_steer || out_track != out_track || near_rows != near_rows) return 0;
     if(speed < 0.0f || speed > 100.0f) return 0;
     if(k_steer < 0.01f || k_steer > 2.0f) return 0;
-    if(curve_slow < 0.0f || curve_slow > 100.0f) return 0;
+    if(out_track < 1.0f || out_track > 100.0f) return 0;
     if(near_rows < 1.0f || near_rows > (float)MT9V03X_H) return 0;
     return 1;
 }
@@ -65,10 +65,10 @@ void mc_param_load_from_flash(void)
             && buf[5].uint32_type == mc_param_checksum())
         {
             flash_params_valid = 1;
-            g_mc_cruise_speed = (int16)buf[0].float_type;
-            g_mc_k_steer      = buf[1].float_type;
-            g_mc_curve_slow   = (int16)buf[2].float_type;
-            g_mc_near_rows    = (int16)buf[3].float_type;
+            g_mc_cruise_speed   = (int16)buf[0].float_type;
+            g_mc_k_steer        = buf[1].float_type;
+            g_mc_out_track_rows = (int16)buf[2].float_type;
+            g_mc_near_rows      = (int16)buf[3].float_type;
             return;
         }
     }
@@ -79,7 +79,7 @@ void mc_param_save_to_flash(void)
 {
     buf[0].float_type  = (float)g_mc_cruise_speed;
     buf[1].float_type  = g_mc_k_steer;
-    buf[2].float_type  = (float)g_mc_curve_slow;
+    buf[2].float_type  = (float)g_mc_out_track_rows;
     buf[3].float_type  = (float)g_mc_near_rows;
     buf[4].uint32_type = FLASH_PARAM_VERSION;
     buf[5].uint32_type = mc_param_checksum();

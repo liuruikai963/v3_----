@@ -13,6 +13,10 @@
 #include "motor.h"
 #include "Scene_optimization_algorithm.h"
 
+// 编译期常量（必须在文件顶部定义，供静态变量初始化使用）
+#define MC_STEER_DEADZONE_DEF (3)     // 转向死区默认值（像素），偏差绝对值 < 此值不转
+#define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
+
 // 控制参数默认值
 static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
@@ -74,11 +78,11 @@ static void mc_image_process(void) {
     // ─────────── 第一步：3×3 均值滤波 ───────────
     // 作用：去掉摄像头噪声，让图像更平滑
     // 做法：每个像素取它自己和周围 8 个邻居的平均值
-    for (row = 0; row < MC_IMAGE_H; row++) {
+    for (row = 0; row < MC_PROC_H; row++) {
         for (col = 0; col < MC_IMAGE_W; col++) {
             uint32 sum;
             // 边缘像素（第0行/列 或 最后一行/列）没有完整的邻居，直接用原始值
-            if (row == 0 || row == MC_IMAGE_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
+            if (row == 0 || row == MC_PROC_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
                 // 后面统一除以9，因此边缘原值先乘9，结果仍等于原始灰度。
                 sum = (uint32)mt9v03x_image[row][col] * 9U;
             } else {
@@ -113,7 +117,7 @@ static void mc_image_process(void) {
      * 让两座山"分开得最彻底"。
      * 数学上说就是让"类间方差"最大。
      */
-    uint32 total = (uint32)MC_IMAGE_W * MC_IMAGE_H;   // 总像素数 188×120 = 22560
+    uint32 total = (uint32)MC_IMAGE_W * MC_PROC_H;   // 总像素数 188×70（只处理有效行）
 
     // 先算所有像素的灰度总和
     uint32 sum_all = 0;
@@ -188,9 +192,9 @@ static void mc_image_process(void) {
     int16 left_valid_end = g_left_max_white_count;
     int16 right_valid_end = g_right_max_white_count;
 
-    // 逐行找左右边界（row=0 最近 → row=119 最远）
+    // 逐行找左右边界（row=0 最近 → row=MC_PROC_H-1 最远）
     int16 valid_count = 0;
-    for (row = 0; row < MC_IMAGE_H; row++)
+    for (row = 0; row < MC_PROC_H; row++)
     {
         int16 left = 0, right = MC_IMAGE_W - 1;
         uint8 found_left = 0, found_right = 0;
@@ -343,9 +347,6 @@ static void mc_imu_read(void) {
 #define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
 #define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
 // TODO: 后续可改为可调参数
-
-#define MC_STEER_DEADZONE_DEF (3)     // 转向死区默认值（像素），偏差绝对值 < 此值不转
-#define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
 
 static void mc_steering_control(void) {
     int16 base_speed = g_cruise_speed;
@@ -555,12 +556,12 @@ void MotionControl_SetKSteer(float k) {
     g_k_steer = k;
 }
 void MotionControl_SetNearRows(int16 rows) {
-    rows = clamp_i16(rows, 1, MC_IMAGE_H);
+    rows = clamp_i16(rows, 1, MC_PROC_H);
     g_mc_near_rows = rows;
     g_near_rows = rows;
 }
 void MotionControl_SetOutTrackRows(int16 rows) {
-    rows = clamp_i16(rows, 1, MC_IMAGE_H);
+    rows = clamp_i16(rows, 1, MC_PROC_H);
     g_mc_out_track_rows = rows;
     g_out_track_rows = rows;
 }

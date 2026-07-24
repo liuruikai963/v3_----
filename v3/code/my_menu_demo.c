@@ -138,12 +138,12 @@ void camera_start_display(void)
 
         if(mt9v03x_finish_flag)
         {
-            // 只调用实际巡线流水线一次；OLED直接显示它生成的图和大津阈值。
+            // 算法只处理 MC_PROC_H(70) 行；OLED 垂直翻转，row 0(近车)在底部。
             MotionControl_ProcessFrame();
-            oled_show_gray_image(
+            oled_show_gray_image_flip(
                 0, 0,
                 MotionControl_GetProcessedImage(),
-                MC_IMAGE_W, MC_IMAGE_H,
+                MC_IMAGE_W, MC_PROC_H,
                 128, 64,
                 MotionControl_GetOtsuThreshold());
         }
@@ -268,7 +268,7 @@ void menu_demo_init(void)
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
     add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
     add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
-    add_value(&speed_page, "NearRows", &g_mc_near_rows,    1,     near_rows_changed);
+    add_value(&speed_page, "TargetRow", &g_mc_near_rows,    1,     near_rows_changed);
     add_value(&speed_page, "OutTrack", &g_mc_out_track_rows, 1,  out_track_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
