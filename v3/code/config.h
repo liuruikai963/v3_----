@@ -43,6 +43,7 @@ extern uint8       imu_init_ok;
 extern int16  g_mc_cruise_speed;
 extern float  g_mc_k_steer;
 extern int16  g_mc_curve_slow;
+extern int16  g_mc_near_rows;
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

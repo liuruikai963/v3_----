@@ -15,6 +15,7 @@
 #include "flash.h"
 
 #include <string.h>
+#include <stdio.h>
 
 #define DEMO_SD_MAGIC       0x53444445u
 #define MOTOR_TEST_SPEED    10
@@ -51,9 +52,10 @@ void imu_page_update(void)
 // ======================== 回调函数 ========================
 
 // Speed Tune 参数修改回调：立即同步到 MotionControl 模块内部
-static void cruise_changed(void) { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
-static void ksteer_changed(void) { MotionControl_SetKSteer(g_mc_k_steer); }
-static void slow_changed(void)   { MotionControl_SetCurveSlow(g_mc_curve_slow); }
+static void cruise_changed(void)  { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
+static void ksteer_changed(void)  { MotionControl_SetKSteer(g_mc_k_steer); }
+static void slow_changed(void)    { MotionControl_SetCurveSlow(g_mc_curve_slow); }
+static void near_rows_changed(void) { MotionControl_SetNearRows(g_mc_near_rows); }
 
 // 保存运动控制参数到 Flash
 void mc_param_save_callback(void)
@@ -117,48 +119,38 @@ void demo_load_from_sd(void)
 
 // ======================== 摄像头显示 ========================
 
-// 进入摄像头预览模式，按 LEAVE 返回菜单
-// 注意：摄像头已在 MotionControl_Init() 中初始化，此处不重复初始化
+// 显示巡线控制实际使用的“3×3 滤波图 + 大津阈值”结果，按 LEAVE 返回菜单。
+// 本页面不重复计算大津法，也不重新初始化摄像头。
 void camera_start_display(void)
 {
+    MotionControl_EnterCameraPreview();
     oled_clear();
-    oled_show_string(0, 0, "Camera preview");
+    oled_show_string(0, 0, "Waiting camera");
 
-    // 进入预览前，确保 DVP 在运行并且拿到一帧干净数据
-    // main 循环中的 MotionControl_ProcessFrame() 会消费 mt9v03x_finish_flag，
-    // 这里等待一帧完成再开始显示，避免读到被 MotionControl 处理中的图像
-    while(!mt9v03x_finish_flag)
-    {
-        IWDG_ReloadCounter();
-    }
-    mt9v03x_finish_flag = 0;
-    DVP->CR0 &= ~0x01;
-    DVP->CR0 |= 0x01;  // 丢弃第一帧，重新开始采集
-
-    // 摄像头实时预览循环
     while(1)
     {
-        if(mt9v03x_finish_flag)
-        {
-            mt9v03x_finish_flag = 0;
-
-            // Hold DVP while OLED reads the completed frame directly
-            DVP->CR0 &= ~0x01;
-            oled_displayimage03x((uint8*)mt9v03x_image, 128);
-            DVP->CR0 |= 0x01;
-        }
-
-        // 检测 LEAVE 键退出
+        // 先检查退出键；即使摄像头没有帧，也不会卡在等待循环里。
         if(key_scan() == 6)
         {
             break;
         }
 
+        if(mt9v03x_finish_flag)
+        {
+            // 只调用实际巡线流水线一次；OLED直接显示它生成的图和大津阈值。
+            MotionControl_ProcessFrame();
+            oled_show_gray_image(
+                0, 0,
+                MotionControl_GetProcessedImage(),
+                MC_IMAGE_W, MC_IMAGE_H,
+                128, 64,
+                MotionControl_GetOtsuThreshold());
+        }
+
         IWDG_ReloadCounter();
     }
 
-    // 退出后重新初始化摄像头，恢复运动控制的正常工作状态
-    mt9v03x_init();
+    MotionControl_ExitCameraPreview();
     MenuRender(1);
 }
 
@@ -200,6 +192,66 @@ void motor_test_page(void)
     MenuRender(1);
 }
 
+void steer_test_page(void)
+{
+    int16 motor_l, motor_r;
+    int16 dev;
+    char buf[17];
+
+    MotionControl_EnterSteerTest();
+    oled_clear();
+    oled_show_string(0, 0, "Dev:+00 Exp:R");
+
+    while(1)
+    {
+        char key = key_scan();
+        if(key == 1) {
+            MotionControl_SetSteerTestDev(20);
+        } else if(key == 2) {
+            MotionControl_SetSteerTestDev(-20);
+        } else if(key == 5) {
+            MotionControl_SetSteerTestDev(0);
+        } else if(key == 6)
+        {
+            break;
+        }
+
+        MotionControl_GetMotorOutput(&motor_l, &motor_r);
+        dev = MotionControl_GetTestDeviation();
+
+        oled_show_string(0, 0, "                ");
+        oled_show_string(0, 1, "                ");
+        oled_show_string(0, 3, "                ");
+
+        snprintf(buf, sizeof(buf), "Dev:%+3d", dev);
+        oled_show_string(0, 0, buf);
+        if (dev > 0) {
+            oled_show_string(56, 0, "Exp:R");
+        } else if (dev < 0) {
+            oled_show_string(56, 0, "Exp:L");
+        } else {
+            oled_show_string(56, 0, "Exp:S");
+        }
+
+        snprintf(buf, sizeof(buf), "L:%+3d R:%+3d", motor_l, motor_r);
+        oled_show_string(0, 1, buf);
+
+        if (motor_l < motor_r) {
+            oled_show_string(0, 3, "Act:L");
+        } else if (motor_l > motor_r) {
+            oled_show_string(0, 3, "Act:R");
+        } else {
+            oled_show_string(0, 3, "Act:S");
+        }
+
+        system_delay_ms(50);
+        IWDG_ReloadCounter();
+    }
+
+    MotionControl_ExitSteerTest();
+    MenuRender(1);
+}
+
 // ======================== 菜单初始化 ========================
 
 void menu_demo_init(void)
@@ -210,11 +262,13 @@ void menu_demo_init(void)
     //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
     add_func(&main_page,  " Camera",         camera_start_display);
     add_func(&main_page,  " Motor Test",     motor_test_page);
+    add_func(&main_page,  " Steer Test",     steer_test_page);
 
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
-    add_value(&speed_page, "Cruise", &g_mc_cruise_speed, 1, cruise_changed);
-    add_value_float(&speed_page, "KSteer", &g_mc_k_steer, 0.1f, ksteer_changed);
-    add_value(&speed_page, "Slow", &g_mc_curve_slow, 1, slow_changed);
+    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
+    add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
+    add_value(&speed_page, "Slow",     &g_mc_curve_slow,   1,     slow_changed);
+    add_value(&speed_page, "NearRows", &g_mc_near_rows,    1,     near_rows_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 数据页（动态刷新，显示控制状态） ----

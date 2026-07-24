@@ -14,9 +14,10 @@
 #include "Scene_optimization_algorithm.h"
 
 // 控制参数默认值
-static int16   g_cruise_speed = 40;
+static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
-static int16   g_curve_slow   = 8;
+static int16   g_curve_slow   = 20;     // 弯道减速比例系数（0~100）
+static int16   g_near_rows    = 40;      // 算偏差时看底部多少行
 
 // 图像 — 公开给 Scene 模块读取
 int16 g_left_edge[MC_IMAGE_H];
@@ -38,6 +39,14 @@ static float g_gyro_z;
 static int16 g_motor_left;
 static int16 g_motor_right;
 static volatile uint8 g_motor_test_mode; // 1=测试模块独占 PWM，巡线不得覆盖输出
+static volatile uint8 g_camera_preview_mode; // 1=只处理并显示图像，禁止电机控制
+static volatile uint8 g_steer_test_mode;    // 1=转向测试模式，强制使用指定偏差
+static int16     g_steer_test_dev;          // 转向测试时使用的偏差值
+
+// 控制算法和 OLED 共用这一份“滤波后灰度图 + 大津阈值”。
+// 放在静态区，避免在函数栈上分配 188×120 字节导致栈溢出。
+static uint8 g_processed_image[MC_IMAGE_H][MC_IMAGE_W];
+static uint8 g_otsu_threshold = 128;
 
 // --- clamp ---
 static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
@@ -60,7 +69,6 @@ static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
 static void mc_image_process(void) {
     int16 row, col;              // row=行号, col=列号
     uint32 hist[256] = {0};      // 直方图：hist[灰度值] = 该灰度值的像素个数
-    uint8  binary[MC_IMAGE_H][MC_IMAGE_W];  // 二值化后的图像（0=黑, >0=白，后面用阈值判断）
 
     // ─────────── 第一步：3×3 均值滤波 ───────────
     // 作用：去掉摄像头噪声，让图像更平滑
@@ -86,7 +94,7 @@ static void mc_image_process(void) {
                 // 9 个像素的平均值就是去噪后的值
             }
             uint8 v = (uint8)(sum / 9);      // 除 9 得到平均值
-            binary[row][col] = v;            // 保存到二值图数组
+            g_processed_image[row][col] = v; // OLED 与控制算法读取同一份滤波图
             hist[v]++;                       // 统计每个灰度值出现了几次（建直方图）
         }
     }
@@ -134,6 +142,7 @@ static void mc_image_process(void) {
         }
     }
     // 执行到这里，threshold 就是大津法算出的"最适合"的阈值
+    g_otsu_threshold = threshold;
     int16 mid = MC_IMAGE_W / 2;    // 图像中间列 = 188/2 = 94
 
     // ─────────── 最长白列搜线法 ───────────
@@ -147,7 +156,7 @@ static void mc_image_process(void) {
     for (col = 0; col < MC_IMAGE_W; col++) {
         int16 cnt = 0;
         for (row = MC_IMAGE_H - 1; row >= 0; row--) {
-            if (binary[row][col] > threshold) cnt++;
+            if (g_processed_image[row][col] > threshold) cnt++;
             else break;
         }
         col_white_count[col] = cnt;
@@ -189,7 +198,8 @@ static void mc_image_process(void) {
         // 左侧只在左最长白列连续覆盖的行内搜线，避免越过黑区扫描上方白块。
         if (row >= left_valid_start) {
             for (col = left_max_col; col >= 1; col--) {
-                if (binary[row][col] > threshold && binary[row][col - 1] <= threshold) {
+                if (g_processed_image[row][col] > threshold
+                    && g_processed_image[row][col - 1] <= threshold) {
                     left = col;
                     found_left = 1;
                     boundary_left = 1;
@@ -206,7 +216,8 @@ static void mc_image_process(void) {
         // 右侧同理，使用右最长白列自己的有效范围。
         if (row >= right_valid_start) {
             for (col = right_max_col; col < MC_IMAGE_W - 1; col++) {
-                if (binary[row][col] > threshold && binary[row][col + 1] <= threshold) {
+                if (g_processed_image[row][col] > threshold
+                    && g_processed_image[row][col + 1] <= threshold) {
                     right = col;
                     found_right = 1;
                     boundary_right = 1;
@@ -247,8 +258,9 @@ static void mc_image_process(void) {
     }
 
     // ─────────── 场景优化：十字路口检测与补线 ───────────
-    Scene_FindCrossTurnPoint();
-    Scene_CrossLineRepair();
+    // 暂时关闭十字补线：保留 Scene_optimization_algorithm 模块，后续需要时取消注释即可。
+    // Scene_FindCrossTurnPoint();
+    // Scene_CrossLineRepair();
 
     // ── 判断是否丢线 ──
     // 120 行之中，找到左右边的行数不到 30（120/4）= 认为丢线了
@@ -265,8 +277,7 @@ static void mc_image_process(void) {
      * 比如：底部 40 行的中线平均在列 100，说明车道偏右
      *       偏差 = 94 - 100 = -6（负值 = 车偏右）
      */
-    #define MC_NEAR_ROWS 40        // 只看底部 40 行（近处）
-    int16 near_start = MC_IMAGE_H - MC_NEAR_ROWS;  // 从第 80 行开始
+    int16 near_start = MC_IMAGE_H - g_near_rows;   // g_near_rows 决定看底部多少行
     if (near_start < 0) near_start = 0;
     int32 sum = 0;
     int16 cnt = 0;
@@ -311,7 +322,7 @@ static void mc_imu_read(void) {
 
 // ==================== 转向控制 ====================
 
-#define MC_K_DAMP            (0.08f)
+#define MC_K_DAMP            (0.04f)
 #define MC_MAX_STEER         (70.0f)
 #define MC_PITCH_THRESH_UP   (5.0f)
 #define MC_PITCH_THRESH_DOWN (-5.0f)
@@ -323,37 +334,38 @@ static void mc_steering_control(void) {
     int16 base_speed = g_cruise_speed;
     float steer;
     int16 left, right;
+    int16 eff_dev = (g_steer_test_mode) ? g_steer_test_dev : g_deviation;
 
     // 坡道速度补偿
     if      (g_pitch > MC_PITCH_THRESH_UP)   base_speed += MC_PITCH_COMP_UP;
     else if (g_pitch < MC_PITCH_THRESH_DOWN) base_speed -= MC_PITCH_COMP_DOWN;
 
-    // 弯道减速
-    int16 abs_dev = g_deviation; if (abs_dev < 0) abs_dev = -abs_dev;
-    if (g_line_valid && abs_dev > MC_DEV_THRESH) base_speed -= g_curve_slow;
+    // 弯道减速：与偏差大小成正比，偏差越大减速越多（Smooth decay）
+    int16 abs_dev = eff_dev; if (abs_dev < 0) abs_dev = -abs_dev;
+    if (g_line_valid && abs_dev > 0) base_speed -= (int16)(abs_dev * g_curve_slow / 100.0f);
 
-    // 丢线停车
-    if (!g_line_valid) base_speed = 0;
+    // 丢线停车（测试模式跳过丢线判定）
+    if (!g_steer_test_mode && !g_line_valid) base_speed = 0;
 
-    base_speed = clamp_i16(base_speed, 0, 100);
+    base_speed = clamp_i16(base_speed, 0, 35);
 
-    // 转向 = P * 偏差 - D * 陀螺仪
-    steer = g_k_steer * (float)g_deviation - MC_K_DAMP * g_gyro_z;
+    // 转向 = P * 偏差 - D * 陀螺仪（D 项阻尼抑制摆动）
+    steer = g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
     if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
     if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
 
-    // 差速输出
-    left  = (int16)((float)base_speed - steer);
-    right = (int16)((float)base_speed + steer);
+    // 差速输出：偏差>0(偏左) steer>0 → left慢/right快 → 右转修正
+    left  = (int16)((float)base_speed + steer);
+    right = (int16)((float)base_speed - steer);
 
     // 等比限幅
     int16 peak = left > 0 ? left : -left;
     if (right > peak) peak = right;
     if (-right > peak) peak = -right;
-    if (peak > 100) { left = (int16)((int32)left * 100 / peak); right = (int16)((int32)right * 100 / peak); }
+    if (peak > 35) { left = (int16)((int32)left * 35 / peak); right = (int16)((int32)right * 35 / peak); }
 
-    left  = clamp_i16(left,  -100, 100);
-    right = clamp_i16(right, -100, 100);
+    left  = clamp_i16(left,  -35, 35);
+    right = clamp_i16(right, -35, 35);
 
     g_motor_left  = left;
     g_motor_right = right;
@@ -375,6 +387,9 @@ void MotionControl_Init(void) {
     g_gyro_z = 0.0f;
     g_motor_left = g_motor_right = 0;
     g_motor_test_mode = 0;
+    g_camera_preview_mode = 0;
+    g_steer_test_mode = 0;
+    g_steer_test_dev  = 0;
 
     for (int16 i = 0; i < MC_IMAGE_H; i++) {
         g_left_edge[i]  = MC_IMAGE_W / 2;
@@ -384,8 +399,8 @@ void MotionControl_Init(void) {
 }
 
 void MotionControl_ProcessFrame(void) {
-    // 测试中不处理图像，避免巡线状态改变电机测试结果。
-    if (g_motor_test_mode) return;
+    // 测试模式不处理图像，避免巡线状态改变电机测试结果。
+    if (g_motor_test_mode || g_steer_test_mode) return;
 
     if (mt9v03x_finish_flag) {
         mt9v03x_finish_flag = 0;
@@ -396,8 +411,8 @@ void MotionControl_ProcessFrame(void) {
 }
 
 void MotionControl_ControlTick(void) {
-    // 测试中屏蔽 100 Hz 转向环，防止其覆盖测试 PWM。
-    if (g_motor_test_mode) return;
+    // 电机测试或图像预览时屏蔽转向环；转向测试需允许通过以验证方向。
+    if (g_motor_test_mode || g_camera_preview_mode) return;
 
     mc_imu_read();
     mc_steering_control();
@@ -431,8 +446,52 @@ void MotionControl_ExitMotorTest(void) {
     g_motor_test_mode = 0;
 }
 
+void MotionControl_EnterCameraPreview(void) {
+    g_camera_preview_mode = 1;
+    MotionControl_Stop();
+}
+
+void MotionControl_ExitCameraPreview(void) {
+    MotionControl_Stop();
+    g_camera_preview_mode = 0;
+}
+
+void MotionControl_EnterSteerTest(void) {
+    MotionControl_Stop();
+    // 暂停 DVP 采集，避免测试期间积累旧帧
+    DVP->CR0 &= ~0x01;
+    mt9v03x_finish_flag = 0;
+    g_steer_test_mode  = 1;
+    g_steer_test_dev   = 0;
+}
+
+void MotionControl_SetSteerTestDev(int16 dev) {
+    if (!g_steer_test_mode) return;
+    g_steer_test_dev = dev;
+}
+
+void MotionControl_ExitSteerTest(void) {
+    MotionControl_Stop();
+    g_steer_test_mode = 0;
+    g_steer_test_dev  = 0;
+    // 重新初始化摄像头，恢复到正常巡线状态
+    mt9v03x_init();
+}
+
+const uint8 *MotionControl_GetProcessedImage(void) {
+    return &g_processed_image[0][0];
+}
+
+uint8 MotionControl_GetOtsuThreshold(void) {
+    return g_otsu_threshold;
+}
+
 int16 MotionControl_GetDeviation(void) {
     return g_deviation;
+}
+
+int16 MotionControl_GetTestDeviation(void) {
+    return g_steer_test_dev;
 }
 
 void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw) {
@@ -464,12 +523,18 @@ void MotionControl_SetKSteer(float k) {
     g_k_steer = k;
 }
 void MotionControl_SetCurveSlow(int16 slow) {
-    slow = clamp_i16(slow, 0, 40);
+    slow = clamp_i16(slow, 0, 100);
     g_mc_curve_slow = slow;
     g_curve_slow = slow;
+}
+void MotionControl_SetNearRows(int16 rows) {
+    rows = clamp_i16(rows, 5, MC_IMAGE_H);
+    g_mc_near_rows = rows;
+    g_near_rows = rows;
 }
 void MotionControl_ApplyParams(void) {
     MotionControl_SetCruiseSpeed(g_mc_cruise_speed);
     MotionControl_SetKSteer(g_mc_k_steer);
     MotionControl_SetCurveSlow(g_mc_curve_slow);
+    MotionControl_SetNearRows(g_mc_near_rows);
 }

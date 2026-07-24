@@ -82,6 +82,18 @@ void MotionControl_EnterMotorTest(void);
 void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed);
 void MotionControl_ExitMotorTest(void);
 
+/** 转向方向测试模式：强制指定偏差值（如+10/-10），结合算法验证左右转方向。 */
+void MotionControl_EnterSteerTest(void);
+void MotionControl_SetSteerTestDev(int16 dev);
+int16 MotionControl_GetTestDeviation(void);
+void MotionControl_ExitSteerTest(void);
+
+/** 图像预览模式：继续运行实际巡线图像处理，但停止所有电机输出。 */
+void MotionControl_EnterCameraPreview(void);
+void MotionControl_ExitCameraPreview(void);
+const uint8 *MotionControl_GetProcessedImage(void);
+uint8 MotionControl_GetOtsuThreshold(void);
+
 /**
  * 获取当前车道偏差（像素单位，供 OLED 显示）
  *  正值 = 偏左，负值 = 偏右，0 = 居中。
@@ -108,6 +120,7 @@ void MotionControl_GetMotorOutput(int16 *left, int16 *right);
 void MotionControl_SetKSteer(float k);            // 设置转向 P 系数（步进 0.1）
 void MotionControl_SetCruiseSpeed(int16 speed);
 void MotionControl_SetCurveSlow(int16 slow);
+void MotionControl_SetNearRows(int16 rows);
 
 // 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）
 void MotionControl_ApplyParams(void);
