@@ -78,11 +78,11 @@ static void mc_image_process(void) {
     // ─────────── 第一步：3×3 均值滤波 ───────────
     // 作用：去掉摄像头噪声，让图像更平滑
     // 做法：每个像素取它自己和周围 8 个邻居的平均值
-    for (row = 0; row < MC_PROC_H; row++) {
+    for (row = 0; row < MC_IMAGE_H; row++) {
         for (col = 0; col < MC_IMAGE_W; col++) {
             uint32 sum;
             // 边缘像素（第0行/列 或 最后一行/列）没有完整的邻居，直接用原始值
-            if (row == 0 || row == MC_PROC_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
+            if (row == 0 || row == MC_IMAGE_H - 1 || col == 0 || col == MC_IMAGE_W - 1) {
                 // 后面统一除以9，因此边缘原值先乘9，结果仍等于原始灰度。
                 sum = (uint32)mt9v03x_image[row][col] * 9U;
             } else {
@@ -117,7 +117,7 @@ static void mc_image_process(void) {
      * 让两座山"分开得最彻底"。
      * 数学上说就是让"类间方差"最大。
      */
-    uint32 total = (uint32)MC_IMAGE_W * MC_PROC_H;   // 总像素数 188×70（只处理有效行）
+    uint32 total = (uint32)MC_IMAGE_W * MC_IMAGE_H;   // 总像素数 188×70
 
     // 先算所有像素的灰度总和
     uint32 sum_all = 0;
@@ -192,9 +192,9 @@ static void mc_image_process(void) {
     int16 left_valid_end = g_left_max_white_count;
     int16 right_valid_end = g_right_max_white_count;
 
-    // 逐行找左右边界（row=0 最近 → row=MC_PROC_H-1 最远）
+    // 逐行找左右边界（row=0 最近 → row=MC_IMAGE_H-1 最远）
     int16 valid_count = 0;
-    for (row = 0; row < MC_PROC_H; row++)
+    for (row = 0; row < MC_IMAGE_H; row++)
     {
         int16 left = 0, right = MC_IMAGE_W - 1;
         uint8 found_left = 0, found_right = 0;
@@ -339,14 +339,13 @@ static void mc_imu_read(void) {
 #define MC_PITCH_COMP_DOWN   (10)
 #define MC_DEV_THRESH        (18)
 
-// 曲率阈值（基于 row30 与 row60 的中线差值）
-#define MC_CURVE_SHARP       (30)    // |中线差| > 30 → 急弯 → 转向增益 ×2.0
-#define MC_CURVE_MILD        (15)    // |中线差| > 15 → 中弯 → 转向增益 ×1.5
-#define MC_CURVE_GAIN_SHARP  (2.0f)  // 急弯转向增益
-#define MC_CURVE_GAIN_MILD   (1.5f)  // 中弯转向增益
+// 曲率检测（基于 row30 与 row60 的中线差值）
+// 判定逻辑：|row30中线 - row60中线| > 阈值 → 弯道 → 转向增益放大
+// TODO: 阈值和增益后续可改为 OLED 可调参数
+#define MC_CURVE_THRESH      (15)    // 弯道判定阈值（像素），差值超过此值视为弯道
+#define MC_CURVE_GAIN        (1.4f)  // 弯道转向增益
 #define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
 #define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
-// TODO: 后续可改为可调参数
 
 static void mc_steering_control(void) {
     int16 base_speed = g_cruise_speed;
@@ -369,17 +368,17 @@ static void mc_steering_control(void) {
         if (abs_dev < g_steer_deadzone) eff_dev = 0;
     }
 
-    // 曲率放大转向：取 row30 vs row60 中线差值估算弯道急缓，差值越大转向越猛
-    // TODO: 后续可改为可调参数
+    // 曲率放大转向：row30 vs row60 中线差值 > 阈值则视为弯道，放大转向力度
+    // TODO: 阈值和增益后续可改为 OLED 可调参数
     {
         int16 near_mid = g_center_line[MC_CURVE_NEAR_ROW];
         int16 far_mid  = g_center_line[MC_CURVE_FAR_ROW];
         int16 curve_degree = near_mid - far_mid;
         if (curve_degree < 0) curve_degree = -curve_degree;
 
-        float curve_gain = 1.0f;                     // 直道：正常转向
-        if (curve_degree > MC_CURVE_SHARP)     curve_gain = MC_CURVE_GAIN_SHARP;   // 急弯
-        else if (curve_degree > MC_CURVE_MILD) curve_gain = MC_CURVE_GAIN_MILD;    // 中弯
+        float curve_gain = 1.0f;                          // 直道：无增益
+        if (curve_degree > MC_CURVE_THRESH)               // 弯道：放大转向
+            curve_gain = MC_CURVE_GAIN;
 
         // 转向 = 曲率增益 × P × 偏差 - D × 陀螺仪
         steer = curve_gain * g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
@@ -556,12 +555,12 @@ void MotionControl_SetKSteer(float k) {
     g_k_steer = k;
 }
 void MotionControl_SetNearRows(int16 rows) {
-    rows = clamp_i16(rows, 1, MC_PROC_H);
+    rows = clamp_i16(rows, 1, MC_IMAGE_H);
     g_mc_near_rows = rows;
     g_near_rows = rows;
 }
 void MotionControl_SetOutTrackRows(int16 rows) {
-    rows = clamp_i16(rows, 1, MC_PROC_H);
+    rows = clamp_i16(rows, 1, MC_IMAGE_H);
     g_mc_out_track_rows = rows;
     g_out_track_rows = rows;
 }

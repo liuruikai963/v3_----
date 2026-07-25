@@ -7,6 +7,17 @@
 
 ---
 
+### 2026-07-25 16:40 | 摄像头硬件裁剪70行 + 弯道二元判定
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| MT9V03X_H 120→70 | zf_device_mt9v03x_dvp.h | 摄像头硬件直出 70 行，省 ~19KB RAM |
+| 删除 MC_PROC_H 宏 | Motion Control.h/c, my_menu_demo.c | 全部替换为 MC_IMAGE_H，统一单套宏 |
+| 弯道三档→两档 | Motion Control.c | 旧：直道×1.0/中弯×1.5/急弯×2.0 → 新：直道×1.0/弯道×1.4 |
+| 弯道宏简化 | Motion Control.c | 6 个宏合并为 2 个：MC_CURVE_THRESH(15) + MC_CURVE_GAIN(1.4) |
+
+---
+
 ### 2026-07-25 01:50 | 算力优化 + OLED 翻转 + 编译错误修复
 
 | 改动 | 文件 | 详情 |

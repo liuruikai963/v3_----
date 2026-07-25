@@ -24,9 +24,7 @@
 #define MC_IMAGE_W           (MT9V03X_W)
 #define MC_IMAGE_H           (MT9V03X_H)
 
-// 算法实际处理的行数（row 0 ~ MC_PROC_H-1），近处 70 行足以覆盖控制需求
-// 节省 ~42% 算力并避免远处无关像素干扰 Otsu 阈值
-#define MC_PROC_H            (70)
+// MC_IMAGE_H = MT9V03X_H = 70（硬件直出，无需软件裁剪）
 
 // 公开给 Scene_optimization_algorithm 读取的数组
 extern int16 g_left_edge[];

@@ -138,12 +138,12 @@ void camera_start_display(void)
 
         if(mt9v03x_finish_flag)
         {
-            // 算法只处理 MC_PROC_H(70) 行；OLED 垂直翻转，row 0(近车)在底部。
+            // 算法处理 MC_IMAGE_H(70) 行；OLED 垂直翻转，row 0(近车)在底部。
             MotionControl_ProcessFrame();
             oled_show_gray_image_flip(
                 0, 0,
                 MotionControl_GetProcessedImage(),
-                MC_IMAGE_W, MC_PROC_H,
+                MC_IMAGE_W, MC_IMAGE_H,
                 128, 64,
                 MotionControl_GetOtsuThreshold());
         }
