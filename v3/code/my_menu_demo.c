@@ -36,6 +36,7 @@ static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 // ======================== 数据页显示变量 ========================
 int16 disp_dev  = 0;
 float disp_gyro = 0.0f;
+int16 disp_curve = 0;
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
 
@@ -43,6 +44,7 @@ int16 disp_motor_right = 0;
 void imu_page_update(void)
 {
     disp_dev  = MotionControl_GetDeviation();
+    disp_curve = MotionControl_GetCurveDegree();
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     MotionControl_GetMotorOutput(&disp_motor_left, &disp_motor_right);
     // 显示控制器实际使用的 Z 轴角速度，不再显示截断后的近似整数。
@@ -54,8 +56,9 @@ void imu_page_update(void)
 // Speed Tune 参数修改回调：立即同步到 MotionControl 模块内部
 static void cruise_changed(void)  { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
 static void ksteer_changed(void)  { MotionControl_SetKSteer(g_mc_k_steer); }
-static void near_rows_changed(void) { MotionControl_SetNearRows(g_mc_near_rows); }
+static void curve_gain_changed(void) { MotionControl_SetCurveGain(g_mc_curve_gain); }
 static void out_track_changed(void) { MotionControl_SetOutTrackRows(g_mc_out_track_rows); }
+static void track_th_changed(void) { MotionControl_SetTrackThreshold(g_mc_track_threshold); }
 static void deadzone_changed(void) { MotionControl_SetSteerDeadZone(g_mc_steer_deadzone); }
 
 // 保存运动控制参数到 Flash
@@ -268,14 +271,16 @@ void menu_demo_init(void)
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
     add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
     add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
-    add_value(&speed_page, "TargetRow", &g_mc_near_rows,    1,     near_rows_changed);
+    add_value_float(&speed_page, "CurveGain", &g_mc_curve_gain, 0.1f, curve_gain_changed);
     add_value(&speed_page, "OutTrack", &g_mc_out_track_rows, 1,  out_track_changed);
+    add_value(&speed_page, "TrackTH", &g_mc_track_threshold, 1, track_th_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 数据页（动态刷新，显示控制状态） ----
     data_page.dymantic_page = 1;
     add_value(&data_page, "deviation",  &disp_dev,  1, NULL);
+    add_value(&data_page, "curveDeg", &disp_curve, 1, NULL);
     add_value_float(&data_page, "gyroZ ctrl", &disp_gyro, 0.1f, NULL);
     add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
     add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);

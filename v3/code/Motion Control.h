@@ -108,6 +108,7 @@ int16 MotionControl_GetDeviation(void);
  */
 void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw);
 float MotionControl_GetGyroZ(void);
+int16 MotionControl_GetCurveDegree(void);
 
 /**
  * 获取当前左/右电机 PWM 输出值（供 OLED 显示）
@@ -119,10 +120,11 @@ void MotionControl_GetMotorOutput(int16 *left, int16 *right);
  * 实时调参接口（OLED 菜单通过此接口修改控制参数）
  *===========================================================================*/
 
-void MotionControl_SetKSteer(float k);            // 设置转向 P 系数（步进 0.1）
 void MotionControl_SetCruiseSpeed(int16 speed);
-void MotionControl_SetNearRows(int16 rows);
+void MotionControl_SetKSteer(float k);
+void MotionControl_SetCurveGain(float gain);
 void MotionControl_SetOutTrackRows(int16 rows);
+void MotionControl_SetTrackThreshold(uint8 thresh);
 void MotionControl_SetSteerDeadZone(int16 dz);
 
 // 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）

@@ -21,7 +21,8 @@
 static int16   g_cruise_speed = 13;
 static float   g_k_steer      = 0.25f;
 static int16   g_near_rows    = 35;      // 取顶部第几行（单行）算偏差
-static int16   g_out_track_rows = 3;     // 顶部（近车）几行全黑则判定冲出赛道
+static int16 g_out_track_rows = 3;     // 顶部（近车）几行全黑则判定冲出赛道
+static uint8 g_track_threshold = 80;   // 出线检测专用阈值（独立于 Otsu，OLED 可调）
 static int16   g_steer_deadzone = MC_STEER_DEADZONE_DEF;  // 转向死区
 
 // 图像 — 公开给 Scene 模块读取
@@ -35,6 +36,8 @@ int16 g_right_max_white_count;        // 右最长白列长度，供十字拐点
 static int16 g_deviation;           // 滤波后偏差
 static int16 g_raw_deviation;       // 原始偏差
 static uint8 g_line_valid;
+static float g_curve_gain = 1.4f;   // 弯道转向增益（OLED 可调）
+static int16 g_curve_degree;         // row30/60 中线差（供 OLED Data 页显示）
 
 
 // ==================== 转向控制 ====================
@@ -49,9 +52,10 @@ static uint8 g_line_valid;
 
 // 曲率检测（基于 row30 与 row60 的中线差值）
 // 判定逻辑：|row30中线 - row60中线| > 阈值 → 弯道 → 转向增益放大
-// TODO: 阈值和增益后续可改为 OLED 可调参数
 #define MC_CURVE_THRESH      (15)    // 弯道判定阈值（像素），差值超过此值视为弯道
-#define MC_CURVE_GAIN        (1.4f)  // 弯道转向增益
+
+// 电机输出限幅
+#define MC_MOTOR_LIMIT       (50)    // 电机最终输出上限（含等比压缩阈值）
 #define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
 #define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
 
@@ -292,7 +296,7 @@ static void mc_image_process(void) {
         uint8 near_valid = 0;
         for (row = 0; row < g_out_track_rows; row++) {
             for (col = 0; col < MC_IMAGE_W; col++) {
-                if (g_processed_image[row][col] > threshold) {
+                if (g_processed_image[row][col] > g_track_threshold) {
                     near_valid = 1;
                     break;
                 }
@@ -377,13 +381,14 @@ static void mc_steering_control(void) {
         int16 far_mid  = g_center_line[MC_CURVE_FAR_ROW];
         int16 curve_degree = near_mid - far_mid;
         if (curve_degree < 0) curve_degree = -curve_degree;
+        g_curve_degree = curve_degree;                  // 保存给 OLED 显示
 
-        float curve_gain = 1.0f;                          // 直道：无增益
+        float curve_gain_val = 1.0f;                          // 直道：无增益
         if (curve_degree > MC_CURVE_THRESH)               // 弯道：放大转向
-            curve_gain = MC_CURVE_GAIN;
+            curve_gain_val = g_curve_gain;
 
         // 转向 = 曲率增益 × P × 偏差 - D × 陀螺仪
-        steer = curve_gain * g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
+        steer = curve_gain_val * g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
     }
     if (steer >  MC_MAX_STEER) steer =  MC_MAX_STEER;
     if (steer < -MC_MAX_STEER) steer = -MC_MAX_STEER;
@@ -396,10 +401,10 @@ static void mc_steering_control(void) {
     int16 peak = left > 0 ? left : -left;
     if (right > peak) peak = right;
     if (-right > peak) peak = -right;
-    if (peak > 35) { left = (int16)((int32)left * 35 / peak); right = (int16)((int32)right * 35 / peak); }
+    if (peak > MC_MOTOR_LIMIT) { left = (int16)((int32)left * MC_MOTOR_LIMIT / peak); right = (int16)((int32)right * MC_MOTOR_LIMIT / peak); }
 
-    left  = clamp_i16(left,  -35, 35);
-    right = clamp_i16(right, -35, 35);
+    left  = clamp_i16(left,  -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
+    right = clamp_i16(right, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
 
     g_motor_left  = left;
     g_motor_right = right;
@@ -537,6 +542,9 @@ void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw) {
 float MotionControl_GetGyroZ(void) {
     return g_gyro_z;
 }
+int16 MotionControl_GetCurveDegree(void) {
+    return g_curve_degree;
+}
 
 void MotionControl_GetMotorOutput(int16 *left, int16 *right) {
     if (left)  *left  = g_motor_left;
@@ -556,10 +564,15 @@ void MotionControl_SetKSteer(float k) {
     g_mc_k_steer = k;
     g_k_steer = k;
 }
-void MotionControl_SetNearRows(int16 rows) {
-    rows = clamp_i16(rows, 1, MC_IMAGE_H);
-    g_mc_near_rows = rows;
-    g_near_rows = rows;
+void MotionControl_SetCurveGain(float gain) {
+    if (gain < 0.5f)  gain = 0.5f;
+    if (gain > 5.0f)  gain = 5.0f;
+    g_mc_curve_gain = gain;
+    g_curve_gain = gain;
+}
+void MotionControl_SetTrackThreshold(uint8 thresh) {
+    g_mc_track_threshold = thresh;
+    g_track_threshold = thresh;
 }
 void MotionControl_SetOutTrackRows(int16 rows) {
     rows = clamp_i16(rows, 1, MC_IMAGE_H);
@@ -574,7 +587,8 @@ void MotionControl_SetSteerDeadZone(int16 dz) {
 void MotionControl_ApplyParams(void) {
     MotionControl_SetCruiseSpeed(g_mc_cruise_speed);
     MotionControl_SetKSteer(g_mc_k_steer);
-    MotionControl_SetNearRows(g_mc_near_rows);
+    MotionControl_SetCurveGain(g_mc_curve_gain);
     MotionControl_SetOutTrackRows(g_mc_out_track_rows);
+    MotionControl_SetTrackThreshold(g_mc_track_threshold);
     MotionControl_SetSteerDeadZone(g_mc_steer_deadzone);
 }

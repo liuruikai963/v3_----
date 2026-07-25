@@ -42,8 +42,9 @@ extern uint8       imu_init_ok;
 // 运动控制参数（运行时可变，Flash 持久化）
 extern int16  g_mc_cruise_speed;
 extern float  g_mc_k_steer;
-extern int16  g_mc_near_rows;
+extern float  g_mc_curve_gain;
 extern int16  g_mc_out_track_rows;
+extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
 
 // MC 参数 Flash 存储
