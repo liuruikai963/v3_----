@@ -16,6 +16,8 @@ extern struct page main_page;
 extern struct page speed_page;
 extern struct page data_page;
 extern struct page test_page;
+extern struct page auto_run_page;
+extern int16 g_auto_run_switch;
 
 extern int16 demo;
 

@@ -96,6 +96,14 @@ void MotionControl_ExitCameraPreview(void);
 const uint8 *MotionControl_GetProcessedImage(void);
 uint8 MotionControl_GetOtsuThreshold(void);
 
+/** 自动巡线模式：允许完整控制循环（图像 + 转向 + 电机）。退出后停止电机。 */
+void MotionControl_EnterAutoRun(void);
+void MotionControl_ExitAutoRun(void);
+uint8 MotionControl_IsAutoRunLocked(void);
+void MotionControl_ClearAutoRunLock(void);
+void MotionControl_DisableMotorOutput(void);
+void MotionControl_EnableMotorOutput(void);
+
 /**
  * 获取当前车道偏差（像素单位，供 OLED 显示）
  *  正值 = 偏左，负值 = 偏右，0 = 居中。
@@ -109,6 +117,8 @@ int16 MotionControl_GetDeviation(void);
 void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw);
 float MotionControl_GetGyroZ(void);
 int16 MotionControl_GetCurveDegree(void);
+uint8 MotionControl_GetLineValid(void);
+uint8 MotionControl_GetNearAvg(void);
 
 /**
  * 获取当前左/右电机 PWM 输出值（供 OLED 显示）
@@ -126,6 +136,8 @@ void MotionControl_SetCurveGain(float gain);
 void MotionControl_SetOutTrackRows(int16 rows);
 void MotionControl_SetTrackThreshold(uint8 thresh);
 void MotionControl_SetSteerDeadZone(int16 dz);
+void MotionControl_SetAutoRunTimeout(int16 sec);
+void MotionControl_SetCurveSpeedCoef(float coef);
 
 // 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）
 void MotionControl_ApplyParams(void);

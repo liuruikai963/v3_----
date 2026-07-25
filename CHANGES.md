@@ -7,6 +7,31 @@
 
 ---
 
+### 2026-07-25 18:00 | 丢线完全停车
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 丢线→完全停止 | Motion Control.c | 原来 base_speed=0 但 steer 仍输出导致原地转圈；改为直接 return + motor_stop_all |
+
+### 2026-07-25 17:45 | Auto Run 超时计时 + RunTime 可调参数
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增 g_mc_auto_run_timeout | config.c/h | 默认 8 秒，OLED Speed Tune 可调（1~120 秒） |
+| 超时倒计时逻辑 | Motion Control.c | ControlTick 每次 10ms 递减，归零时停止电机 + 设 timed_out 标志 |
+| 超时后禁止重新开启 | Motion Control.c/my_menu_demo.c | IsAutoRunTimedOut 检查 → auto_run_operate 拒绝 ON，必须退出重进 |
+| 新增 RunTime OLED 参数 | my_menu_demo.c | Speed Tune 页新增，步长 1 秒 |
+| Flash 存储扩展 8→9 元素 | flash.c | buf[5]=auto_run_timeout，版本号 0x00010005 |
+| 退出页面清除超时标志 | main.c | 离开 Auto Run 页时调用 ClearAutoRunTimeout |
+
+### 2026-07-25 17:30 | Auto Run 菜单开关
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增 auto_run_operate 回调 | my_menu_demo.c | 开关 ON→EnterAutoRun，OFF→ExitAutoRun |
+| 新增退出页面自动停止 | main.c | 离开 Auto Run 子页面时调用 ExitAutoRun + 关开关 |
+| 新增 #include | main.c | 引入 my_menu_demo.h 以访问 auto_run_page/g_auto_run_switch |
+
 ### 2026-07-25 16:40 | 摄像头硬件裁剪70行 + 弯道二元判定
 
 | 改动 | 文件 | 详情 |

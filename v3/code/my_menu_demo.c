@@ -27,9 +27,11 @@ struct page main_page    = {0};
 struct page speed_page   = {0};
 struct page data_page    = {0};
 struct page test_page    = {0};
+struct page auto_run_page = {0};
 
 // ======================== SD 卡保存变量 ========================
 int16 demo = 0;
+int16 g_auto_run_switch = 0;
 uint8 demo_sd_ready = 0;
 static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 
@@ -60,6 +62,22 @@ static void curve_gain_changed(void) { MotionControl_SetCurveGain(g_mc_curve_gai
 static void out_track_changed(void) { MotionControl_SetOutTrackRows(g_mc_out_track_rows); }
 static void track_th_changed(void) { MotionControl_SetTrackThreshold(g_mc_track_threshold); }
 static void deadzone_changed(void) { MotionControl_SetSteerDeadZone(g_mc_steer_deadzone); }
+static void auto_run_timeout_changed(void) { MotionControl_SetAutoRunTimeout(g_mc_auto_run_timeout); }
+static void curve_speed_coef_changed(void) { MotionControl_SetCurveSpeedCoef(g_mc_curve_speed_coef); }
+
+// Auto Run 开关回调：ON 使能巡线，OFF 停止电机
+// 超时或出线后必须退出重进才能重新开启
+static void auto_run_operate(void) {
+    if (g_auto_run_switch) {
+        if (MotionControl_IsAutoRunLocked()) {
+            g_auto_run_switch = 0;  // 已锁，拒绝开启
+            return;
+        }
+        MotionControl_EnterAutoRun();
+    } else {
+        MotionControl_ExitAutoRun();
+    }
+}
 
 // 保存运动控制参数到 Flash
 void mc_param_save_callback(void)
@@ -256,6 +274,45 @@ void steer_test_page(void)
     MenuRender(1);
 }
 
+// ======================== 出线测试页面 ========================
+
+void track_test_page(void)
+{
+    char buf[17];
+    uint8 valid;
+    uint8 avg;
+
+    MotionControl_EnterCameraPreview();
+    oled_clear();
+    oled_show_string(0, 0, "Track Test");
+    oled_show_string(0, 2, "OutTrack: --");
+    oled_show_string(0, 4, "Avg: ---");
+
+    while(1)
+    {
+        if(key_scan() == 6) break;
+
+        if(mt9v03x_finish_flag)
+        {
+            MotionControl_ProcessFrame();
+            valid = MotionControl_GetLineValid();
+            avg   = MotionControl_GetNearAvg();
+
+            snprintf(buf, sizeof(buf), "OutTrack: %s", valid ? " NO" : "YES");
+            oled_show_string(0, 2, buf);
+
+            snprintf(buf, sizeof(buf), "Avg: %3u", avg);
+            oled_show_string(0, 4, buf);
+        }
+
+        system_delay_ms(20);
+        IWDG_ReloadCounter();
+    }
+
+    MotionControl_ExitCameraPreview();
+    MenuRender(1);
+}
+
 // ======================== 菜单初始化 ========================
 
 void menu_demo_init(void)
@@ -267,15 +324,21 @@ void menu_demo_init(void)
     add_func(&main_page,  " Camera",         camera_start_display);
     add_func(&main_page,  " Motor Test",     motor_test_page);
     add_func(&main_page,  " Steer Test",     steer_test_page);
+    add_func(&main_page,  " Track Test",     track_test_page);
+    add_subpage(&main_page, " Auto Run",     &auto_run_page);
 
     // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
     add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
     add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
     add_value_float(&speed_page, "CurveGain", &g_mc_curve_gain, 0.1f, curve_gain_changed);
-    add_value(&speed_page, "OutTrack", &g_mc_out_track_rows, 1,  out_track_changed);
+    add_value_float(&speed_page, "CurveDcl", &g_mc_curve_speed_coef, 0.1f, curve_speed_coef_changed);
     add_value(&speed_page, "TrackTH", &g_mc_track_threshold, 1, track_th_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
+    add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, auto_run_timeout_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
+
+    // ---- 自动巡线页 ----
+    add_switc(&auto_run_page, "Run",  &g_auto_run_switch, auto_run_operate);
 
     // ---- 数据页（动态刷新，显示控制状态） ----
     data_page.dymantic_page = 1;

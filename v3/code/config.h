@@ -46,6 +46,8 @@ extern float  g_mc_curve_gain;
 extern int16  g_mc_out_track_rows;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
+extern int16  g_mc_auto_run_timeout;
+extern float  g_mc_curve_speed_coef;
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

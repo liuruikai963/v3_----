@@ -18,12 +18,12 @@
 #define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
 
 // 控制参数默认值
-static int16   g_cruise_speed = 13;
-static float   g_k_steer      = 0.25f;
+static int16   g_cruise_speed = 25;
+static float   g_k_steer      = 0.45f;
 static int16   g_near_rows    = 35;      // 取顶部第几行（单行）算偏差
-static int16 g_out_track_rows = 3;     // 顶部（近车）几行全黑则判定冲出赛道
-static uint8 g_track_threshold = 80;   // 出线检测专用阈值（独立于 Otsu，OLED 可调）
-static int16   g_steer_deadzone = MC_STEER_DEADZONE_DEF;  // 转向死区
+static int16 g_out_track_rows = 5;     // 出线检测行数，代码修改（非 OLED）
+static uint8 g_track_threshold = 170;   // 出线检测像素平均值阈值
+static int16   g_steer_deadzone = 5;    // 转向死区
 
 // 图像 — 公开给 Scene 模块读取
 int16 g_left_edge[MC_IMAGE_H];
@@ -36,8 +36,10 @@ int16 g_right_max_white_count;        // 右最长白列长度，供十字拐点
 static int16 g_deviation;           // 滤波后偏差
 static int16 g_raw_deviation;       // 原始偏差
 static uint8 g_line_valid;
-static float g_curve_gain = 1.4f;   // 弯道转向增益（OLED 可调）
+static float g_curve_gain = 1.1f;   // 弯道转向增益（OLED 可调）
+static float g_curve_speed_coef = 0.7f; // 弯道减速系数（OLED 可调）
 static int16 g_curve_degree;         // row30/60 中线差（供 OLED Data 页显示）
+static uint8 g_near_avg;             // 近处 OutTrack 行的像素平均值（供出线测试页显示）
 
 
 // ==================== 转向控制 ====================
@@ -70,6 +72,11 @@ static volatile uint8 g_motor_test_mode; // 1=测试模块独占 PWM，巡线不
 static volatile uint8 g_camera_preview_mode; // 1=只处理并显示图像，禁止电机控制
 static volatile uint8 g_steer_test_mode;    // 1=转向测试模式，强制使用指定偏差
 static int16     g_steer_test_dev;          // 转向测试时使用的偏差值
+static volatile uint8 g_auto_run_mode;      // 1=自动巡线模式，允许电机输出
+static int16 g_auto_run_timeout = 8;       // 自动巡线超时时间（秒），OLED 可调
+static int16 g_auto_run_ticks_left = 0;    // 10ms 滴答倒计时，0=不计时
+static volatile uint8 g_auto_run_locked;  // 1=巡线已锁（超时或出线），需退出重进才解锁
+static uint8 g_motor_output_disabled;    // 1=只计算不输出到电机（Data 页显示用）
 
 // 控制算法和 OLED 共用这一份“滤波后灰度图 + 大津阈值”。
 // 放在静态区，避免在函数栈上分配 188×120 字节导致栈溢出。
@@ -290,20 +297,19 @@ static void mc_image_process(void) {
     // Scene_CrossLineRepair();
 
     // ── 判断是否冲出赛道 ──
-    // 扫描 row[0] ~ row[g_out_track_rows-1] 全部像素，只要有一个白点就算有赛道。
-    // 全部黑色才判定冲出赛道。
+    // 取 row[0] ~ row[g_out_track_rows-1] 所有像素的总平均值。
+    // 平均值 < 阈值 → 画面过暗 → 判定冲出赛道。
     {
-        uint8 near_valid = 0;
+        uint32 total_pixels = (uint32)g_out_track_rows * MC_IMAGE_W;
+        uint32 sum = 0;
         for (row = 0; row < g_out_track_rows; row++) {
             for (col = 0; col < MC_IMAGE_W; col++) {
-                if (g_processed_image[row][col] > g_track_threshold) {
-                    near_valid = 1;
-                    break;
-                }
+                sum += g_processed_image[row][col];
             }
-            if (near_valid) break;
         }
-        g_line_valid = near_valid;
+        uint8 avg = (uint8)(sum / total_pixels);
+        g_near_avg = avg;
+        g_line_valid = (avg >= g_track_threshold);
     }
     if (!g_line_valid) return;    // 冲出赛道了就不算偏差了，直接返回
 
@@ -363,8 +369,15 @@ static void mc_steering_control(void) {
     if      (g_pitch > MC_PITCH_THRESH_UP)   base_speed += MC_PITCH_COMP_UP;
     else if (g_pitch < MC_PITCH_THRESH_DOWN) base_speed -= MC_PITCH_COMP_DOWN;
 
-    // 丢线停车（测试模式跳过丢线判定）
-    if (!g_steer_test_mode && !g_line_valid) base_speed = 0;
+    // 丢线完全停车（测试模式跳过丢线判定），同时锁住巡线
+    if (!g_steer_test_mode && !g_line_valid) {
+        g_auto_run_locked = 1;
+        g_auto_run_mode = 0;
+        g_motor_left = 0;
+        g_motor_right = 0;
+        motor_stop_all();
+        return;
+    }
 
     base_speed = clamp_i16(base_speed, 0, 35);
 
@@ -397,6 +410,12 @@ static void mc_steering_control(void) {
     left  = (int16)((float)base_speed + steer);
     right = (int16)((float)base_speed - steer);
 
+    // 弯道降速：左右等比例缩，差速比例不变
+    if (g_curve_degree > MC_CURVE_THRESH) {
+        left  = (int16)((float)left  * g_curve_speed_coef);
+        right = (int16)((float)right * g_curve_speed_coef);
+    }
+
     // 等比限幅
     int16 peak = left > 0 ? left : -left;
     if (right > peak) peak = right;
@@ -408,8 +427,10 @@ static void mc_steering_control(void) {
 
     g_motor_left  = left;
     g_motor_right = right;
-    motor_set_speed(MOTOR_1, left);
-    motor_set_speed(MOTOR_2, right);
+    if (!g_motor_output_disabled) {
+        motor_set_speed(MOTOR_1, left);
+        motor_set_speed(MOTOR_2, right);
+    }
 }
 
 // ==================== 公开接口 ====================
@@ -450,8 +471,19 @@ void MotionControl_ProcessFrame(void) {
 }
 
 void MotionControl_ControlTick(void) {
-    // 电机测试或图像预览时屏蔽转向环；转向测试需允许通过以验证方向。
-    if (g_motor_test_mode || g_camera_preview_mode) return;
+    // 电机测试、图像预览或自动巡线关闭时屏蔽转向环和电机输出
+    if (g_motor_test_mode || g_camera_preview_mode || !g_auto_run_mode) return;
+
+    // 超时倒计时（每 tick = 10ms，静默模式不计时）
+    if (g_auto_run_ticks_left > 0 && !g_motor_output_disabled) {
+        g_auto_run_ticks_left--;
+        if (g_auto_run_ticks_left == 0) {
+            g_auto_run_locked = 1;
+            g_auto_run_mode = 0;
+            MotionControl_Stop();
+            return;
+        }
+    }
 
     mc_imu_read();
     mc_steering_control();
@@ -493,6 +525,45 @@ void MotionControl_EnterCameraPreview(void) {
 void MotionControl_ExitCameraPreview(void) {
     MotionControl_Stop();
     g_camera_preview_mode = 0;
+}
+
+void MotionControl_EnterAutoRun(void) {
+    g_auto_run_mode = 1;
+    g_auto_run_locked = 0;
+    g_auto_run_ticks_left = g_auto_run_timeout * 100;  // 秒 → 10ms 滴答数
+}
+
+void MotionControl_ExitAutoRun(void) {
+    g_auto_run_mode = 0;
+    MotionControl_Stop();
+}
+
+uint8 MotionControl_IsAutoRunLocked(void) {
+    return g_auto_run_locked;
+}
+
+void MotionControl_ClearAutoRunLock(void) {
+    g_auto_run_locked = 0;
+}
+
+void MotionControl_DisableMotorOutput(void) {
+    g_motor_output_disabled = 1;
+}
+
+void MotionControl_EnableMotorOutput(void) {
+    g_motor_output_disabled = 0;
+}
+
+void MotionControl_SetAutoRunTimeout(int16 sec) {
+    sec = clamp_i16(sec, 1, 120);
+    g_mc_auto_run_timeout = sec;
+    g_auto_run_timeout = sec;
+}
+void MotionControl_SetCurveSpeedCoef(float coef) {
+    if (coef < 0.3f) coef = 0.3f;
+    if (coef > 1.0f) coef = 1.0f;
+    g_mc_curve_speed_coef = coef;
+    g_curve_speed_coef = coef;
 }
 
 void MotionControl_EnterSteerTest(void) {
@@ -546,6 +617,14 @@ int16 MotionControl_GetCurveDegree(void) {
     return g_curve_degree;
 }
 
+uint8 MotionControl_GetLineValid(void) {
+    return g_line_valid;
+}
+
+uint8 MotionControl_GetNearAvg(void) {
+    return g_near_avg;
+}
+
 void MotionControl_GetMotorOutput(int16 *left, int16 *right) {
     if (left)  *left  = g_motor_left;
     if (right) *right = g_motor_right;
@@ -591,4 +670,6 @@ void MotionControl_ApplyParams(void) {
     MotionControl_SetOutTrackRows(g_mc_out_track_rows);
     MotionControl_SetTrackThreshold(g_mc_track_threshold);
     MotionControl_SetSteerDeadZone(g_mc_steer_deadzone);
+    MotionControl_SetAutoRunTimeout(g_mc_auto_run_timeout);
+    MotionControl_SetCurveSpeedCoef(g_mc_curve_speed_coef);
 }

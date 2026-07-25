@@ -33,6 +33,7 @@
 * 2022-09-15        大W            first version
 ********************************************************************************************************************/
 #include "zf_common_headfile.h"
+#include "my_menu_demo.h"
 
 
 static uint8 sd_test_buffer[SD_BLOCK_SIZE];
@@ -150,7 +151,26 @@ int main (void)
 
         // 按键扫描 -> 菜单命令处理
         char key = key_scan();
-        if(key) MenuCmd(key);
+        if(key) {
+            struct page *prev_page = navigate[cntpage];
+            MenuCmd(key);
+            // 离开 Auto Run 页面时强制停止巡线、关闭开关并清除锁定标志
+            if (prev_page == &auto_run_page && navigate[cntpage] != &auto_run_page) {
+                MotionControl_ExitAutoRun();
+                g_auto_run_switch = 0;
+                MotionControl_ClearAutoRunLock();
+            }
+            // 进入 Data 页面：静默计算电机值但不输出（车不动）
+            if (prev_page != &data_page && navigate[cntpage] == &data_page) {
+                MotionControl_DisableMotorOutput();
+                MotionControl_EnterAutoRun();
+            }
+            // 离开 Data 页面：恢复，停止巡线计算
+            if (prev_page == &data_page && navigate[cntpage] != &data_page) {
+                MotionControl_ExitAutoRun();
+                MotionControl_EnableMotorOutput();
+            }
+        }
 
         // 如果当前在动态页面，无按键时也刷新数据
         if(!key && navigate[cntpage] && navigate[cntpage]->dymantic_page)
