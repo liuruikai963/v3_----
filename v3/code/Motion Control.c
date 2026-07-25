@@ -38,7 +38,7 @@ static int16 g_raw_deviation;       // 原始偏差
 static uint8 g_line_valid;
 static float g_curve_gain = 1.1f;   // 弯道转向增益（OLED 可调）
 static float g_curve_speed_coef = 0.7f; // 弯道减速系数（OLED 可调）
-static int16 g_curve_degree;         // row30/60 中线差（供 OLED Data 页显示）
+static int16 g_curve_degree;         // 当前偏差绝对值（供弯道判定 + OLED Data 页显示）
 static uint8 g_near_avg;             // 近处 OutTrack 行的像素平均值（供出线测试页显示）
 
 
@@ -52,14 +52,11 @@ static uint8 g_near_avg;             // 近处 OutTrack 行的像素平均值（
 #define MC_PITCH_COMP_DOWN   (10)
 #define MC_DEV_THRESH        (18)
 
-// 曲率检测（基于 row30 与 row60 的中线差值）
-// 判定逻辑：|row30中线 - row60中线| > 阈值 → 弯道 → 转向增益放大
-#define MC_CURVE_THRESH      (15)    // 弯道判定阈值（像素），差值超过此值视为弯道
+// 弯道判定：偏差绝对值 > 阈值 → 弯道
+#define MC_CURVE_DEV_THRESH  (43)    // 弯道偏差阈值（像素）
 
 // 电机输出限幅
 #define MC_MOTOR_LIMIT       (50)    // 电机最终输出上限（含等比压缩阈值）
-#define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
-#define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
 
 // IMU
 static float g_roll, g_pitch, g_yaw;
@@ -387,18 +384,13 @@ static void mc_steering_control(void) {
         if (abs_dev < g_steer_deadzone) eff_dev = 0;
     }
 
-    // 曲率放大转向：row30 vs row60 中线差值 > 阈值则视为弯道，放大转向力度
-    // TODO: 阈值和增益后续可改为 OLED 可调参数
+    // 弯道判定：偏差绝对值 > 43 视为弯道，放大转向增益 + 减速
     {
-        int16 near_mid = g_center_line[MC_CURVE_NEAR_ROW];
-        int16 far_mid  = g_center_line[MC_CURVE_FAR_ROW];
-        int16 curve_degree = near_mid - far_mid;
-        if (curve_degree < 0) curve_degree = -curve_degree;
-        g_curve_degree = curve_degree;                  // 保存给 OLED 显示
+        int16 abs_dev = eff_dev; if (abs_dev < 0) abs_dev = -abs_dev;
+        g_curve_degree = abs_dev;                          // 保存给 OLED 显示
 
-        float curve_gain_val = 1.0f;                          // 直道：无增益
-        if (curve_degree > MC_CURVE_THRESH)               // 弯道：放大转向
-            curve_gain_val = g_curve_gain;
+        uint8 in_curve = (abs_dev > MC_CURVE_DEV_THRESH);
+        float curve_gain_val = in_curve ? g_curve_gain : 1.0f;
 
         // 转向 = 曲率增益 × P × 偏差 - D × 陀螺仪
         steer = curve_gain_val * g_k_steer * (float)eff_dev - MC_K_DAMP * g_gyro_z;
@@ -411,7 +403,7 @@ static void mc_steering_control(void) {
     right = (int16)((float)base_speed - steer);
 
     // 弯道降速：左右等比例缩，差速比例不变
-    if (g_curve_degree > MC_CURVE_THRESH) {
+    if (g_curve_degree > MC_CURVE_DEV_THRESH) {
         left  = (int16)((float)left  * g_curve_speed_coef);
         right = (int16)((float)right * g_curve_speed_coef);
     }
