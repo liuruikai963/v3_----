@@ -36,6 +36,25 @@ static int16 g_deviation;           // 滤波后偏差
 static int16 g_raw_deviation;       // 原始偏差
 static uint8 g_line_valid;
 
+
+// ==================== 转向控制 ====================
+
+#define MC_K_DAMP            (0.04f)
+#define MC_MAX_STEER         (70.0f)
+#define MC_PITCH_THRESH_UP   (5.0f)
+#define MC_PITCH_THRESH_DOWN (-5.0f)
+#define MC_PITCH_COMP_UP     (15)
+#define MC_PITCH_COMP_DOWN   (10)
+#define MC_DEV_THRESH        (18)
+
+// 曲率检测（基于 row30 与 row60 的中线差值）
+// 判定逻辑：|row30中线 - row60中线| > 阈值 → 弯道 → 转向增益放大
+// TODO: 阈值和增益后续可改为 OLED 可调参数
+#define MC_CURVE_THRESH      (15)    // 弯道判定阈值（像素），差值超过此值视为弯道
+#define MC_CURVE_GAIN        (1.4f)  // 弯道转向增益
+#define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
+#define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
+
 // IMU
 static float g_roll, g_pitch, g_yaw;
 static float g_gyro_z;
@@ -329,23 +348,6 @@ static void mc_imu_read(void) {
     g_gyro_z = MC_GYRO_LPF_ALPHA * imu660_data.gyro_z + (1.0f - MC_GYRO_LPF_ALPHA) * g_gyro_z;
 }
 
-// ==================== 转向控制 ====================
-
-#define MC_K_DAMP            (0.04f)
-#define MC_MAX_STEER         (70.0f)
-#define MC_PITCH_THRESH_UP   (5.0f)
-#define MC_PITCH_THRESH_DOWN (-5.0f)
-#define MC_PITCH_COMP_UP     (15)
-#define MC_PITCH_COMP_DOWN   (10)
-#define MC_DEV_THRESH        (18)
-
-// 曲率检测（基于 row30 与 row60 的中线差值）
-// 判定逻辑：|row30中线 - row60中线| > 阈值 → 弯道 → 转向增益放大
-// TODO: 阈值和增益后续可改为 OLED 可调参数
-#define MC_CURVE_THRESH      (15)    // 弯道判定阈值（像素），差值超过此值视为弯道
-#define MC_CURVE_GAIN        (1.4f)  // 弯道转向增益
-#define MC_CURVE_NEAR_ROW    (30)    // 近处行号（估算曲率）
-#define MC_CURVE_FAR_ROW     (60)    // 远处行号（估算曲率）
 
 static void mc_steering_control(void) {
     int16 base_speed = g_cruise_speed;
