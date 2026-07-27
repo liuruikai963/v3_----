@@ -31,55 +31,9 @@
 * 修改记录
 * 日期                                      作者                             备注
 * 2022-09-15        大W            first version
+* 2026-07-25        27277          直弯取消+pd算法
 ********************************************************************************************************************/
 #include "zf_common_headfile.h"
-#include "my_menu_demo.h"
-
-
-static uint8 sd_test_buffer[SD_BLOCK_SIZE];
-
-static void sd_boot_test (void)
-{
-    uint8 result;
-
-    oled_clear();
-    oled_show_string(0, 0, "SD init...");
-
-    result = sd_init();
-    if(result != 0)
-    {
-        oled_clear();
-        oled_show_string(0, 0, "SD init FAIL");
-        oled_show_string(0, 1, "code:");
-        oled_show_uint(36, 1, result, 2);
-        while(1)
-        {
-            system_delay_ms(100);
-        }
-    }
-
-    result = SD_read_sector_data(sd_test_buffer, 0, 1);
-    oled_clear();
-    if(result == 0)
-    {
-        oled_show_string(0, 0, "SD test OK");
-        oled_show_string(0, 1, "sectors:");
-        oled_show_uint(48, 1, sd_get_block_count(), 10);
-    }
-    else
-    {
-        oled_show_string(0, 0, "SD read FAIL");
-        oled_show_string(0, 1, "code:");
-        oled_show_uint(36, 1, result, 2);
-        while(1)
-        {
-            system_delay_ms(100);
-        }
-    }
-    system_delay_ms(2000);
-}
-
-
 
 // *************************** 特殊硬件接线说明 ***************************
 // 使用逐飞科技 WCH-LINK 下载器调试时

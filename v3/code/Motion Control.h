@@ -5,8 +5,8 @@
  *
  *  本模块内部封装了：
  *    - MT9V03X 摄像头图像处理（分块 Otsu 二值化 + 均值滤波 + 邻域约束边沿扫描）
- *    - IMU660RA 传感器融合（互补滤波姿态解算）
- *    - 差速转向控制算法（车道偏差 P 控制 + 陀螺阻尼 + 坡道补偿 + 盲推）
+ *    - IMU660RA 传感器采集（当前仅用于观察，不参与运动控制）
+ *    - 摄像头偏差 PD 差速转向
  *    - 电机 PWM 执行
  *
  *  外部（main / ISR）仅调用以下接口，不得直接访问模块内部数据和函数。
@@ -52,10 +52,9 @@ void MotionControl_Init(void);
 /**
  * 主更新函数（100Hz）
  *  单次调用完成完整控制周期：
- *    1. 读取 IMU 陀螺仪 / 加速度计数据，更新姿态融合
- *    2. 检测摄像头新帧标志，有帧则执行图像处理流水线
- *    3. 融合视觉偏差与 IMU 角速度，计算差速输出
- *    4. 驱动电机执行
+ *    1. 读取 IMU 数据供观察
+ *    2. 使用最近一帧摄像头 PD 输出计算左右电机速度
+ *    3. 驱动电机执行
  *  调用时机：TIM2_IRQHandler（10ms 周期）中调用。
  *  注意：本函数内部不阻塞，必须在定时器中断上下文中运行。
  */
@@ -84,12 +83,6 @@ void MotionControl_EnterMotorTest(void);
 void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed);
 void MotionControl_ExitMotorTest(void);
 
-/** 转向方向测试模式：强制指定偏差值（如+10/-10），结合算法验证左右转方向。 */
-void MotionControl_EnterSteerTest(void);
-void MotionControl_SetSteerTestDev(int16 dev);
-int16 MotionControl_GetTestDeviation(void);
-void MotionControl_ExitSteerTest(void);
-
 /** 图像预览模式：继续运行实际巡线图像处理，但停止所有电机输出。 */
 void MotionControl_EnterCameraPreview(void);
 void MotionControl_ExitCameraPreview(void);
@@ -116,7 +109,7 @@ int16 MotionControl_GetDeviation(void);
  */
 void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw);
 float MotionControl_GetGyroZ(void);
-int16 MotionControl_GetCurveDegree(void);
+float MotionControl_GetPDOutput(void);
 uint8 MotionControl_GetLineValid(void);
 uint8 MotionControl_GetNearAvg(void);
 
@@ -131,13 +124,11 @@ void MotionControl_GetMotorOutput(int16 *left, int16 *right);
  *===========================================================================*/
 
 void MotionControl_SetCruiseSpeed(int16 speed);
-void MotionControl_SetKSteer(float k);
-void MotionControl_SetCurveGain(float gain);
-void MotionControl_SetOutTrackRows(int16 rows);
+void MotionControl_SetAimRow(int16 row);
 void MotionControl_SetTrackThreshold(uint8 thresh);
 void MotionControl_SetSteerDeadZone(int16 dz);
 void MotionControl_SetAutoRunTimeout(int16 sec);
-void MotionControl_SetCurveSpeedCoef(float coef);
+void MotionControl_SetPDParams(float kp, float kd, float alpha, float max_out);
 
 // 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）
 void MotionControl_ApplyParams(void);

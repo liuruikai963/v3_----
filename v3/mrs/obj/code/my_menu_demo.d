@@ -96,6 +96,7 @@ code/my_menu_demo.o: \
  D:\MRS\project\summer\v3_修改引脚\v3\code/Motion\ Control.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/Scene_optimization_algorithm.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/config.h \
+ D:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/my_sd_card.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/motor.h \
@@ -292,6 +293,8 @@ D:\MRS\project\summer\v3_修改引脚\v3\code/Motion\ Control.h:
 D:\MRS\project\summer\v3_修改引脚\v3\code/Scene_optimization_algorithm.h:
 
 D:\MRS\project\summer\v3_修改引脚\v3\code/config.h:
+
+D:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.h:
 
 D:/MRS/project/summer/v3_修改引脚/v3/code/my_sd_card.h:
 

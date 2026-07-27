@@ -25,6 +25,7 @@
 // ======================== 菜单页面定义 ========================
 struct page main_page    = {0};
 struct page speed_page   = {0};
+struct page camera_pd_page = {0};
 struct page data_page    = {0};
 struct page test_page    = {0};
 struct page auto_run_page = {0};
@@ -38,7 +39,7 @@ static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 // ======================== 数据页显示变量 ========================
 int16 disp_dev  = 0;
 float disp_gyro = 0.0f;
-int16 disp_curve = 0;
+float disp_pd_output = 0.0f;
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
 
@@ -46,7 +47,7 @@ int16 disp_motor_right = 0;
 void imu_page_update(void)
 {
     disp_dev  = MotionControl_GetDeviation();
-    disp_curve = MotionControl_GetCurveDegree();
+    disp_pd_output = MotionControl_GetPDOutput();
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     MotionControl_GetMotorOutput(&disp_motor_left, &disp_motor_right);
     // 显示控制器实际使用的 Z 轴角速度，不再显示截断后的近似整数。
@@ -55,15 +56,17 @@ void imu_page_update(void)
 
 // ======================== 回调函数 ========================
 
-// Speed Tune 参数修改回调：立即同步到 MotionControl 模块内部
+// 参数修改回调：OLED 改动后立即同步到 MotionControl 模块内部
 static void cruise_changed(void)  { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
-static void ksteer_changed(void)  { MotionControl_SetKSteer(g_mc_k_steer); }
-static void curve_gain_changed(void) { MotionControl_SetCurveGain(g_mc_curve_gain); }
-static void out_track_changed(void) { MotionControl_SetOutTrackRows(g_mc_out_track_rows); }
+static void aim_row_changed(void) { MotionControl_SetAimRow(g_mc_aim_row); }
 static void track_th_changed(void) { MotionControl_SetTrackThreshold(g_mc_track_threshold); }
 static void deadzone_changed(void) { MotionControl_SetSteerDeadZone(g_mc_steer_deadzone); }
 static void auto_run_timeout_changed(void) { MotionControl_SetAutoRunTimeout(g_mc_auto_run_timeout); }
-static void curve_speed_coef_changed(void) { MotionControl_SetCurveSpeedCoef(g_mc_curve_speed_coef); }
+static void camera_pd_changed(void)
+{
+    MotionControl_SetPDParams(g_camera_pd.fKp, g_camera_pd.fKd,
+                              g_camera_pd.alpha, g_camera_pd.fMax_Out);
+}
 
 // Auto Run 开关回调：ON 使能巡线，OFF 停止电机
 // 超时或出线后必须退出重进才能重新开启
@@ -214,66 +217,6 @@ void motor_test_page(void)
     MenuRender(1);
 }
 
-void steer_test_page(void)
-{
-    int16 motor_l, motor_r;
-    int16 dev;
-    char buf[17];
-
-    MotionControl_EnterSteerTest();
-    oled_clear();
-    oled_show_string(0, 0, "Dev:+00 Exp:R");
-
-    while(1)
-    {
-        char key = key_scan();
-        if(key == 1) {
-            MotionControl_SetSteerTestDev(20);
-        } else if(key == 2) {
-            MotionControl_SetSteerTestDev(-20);
-        } else if(key == 5) {
-            MotionControl_SetSteerTestDev(0);
-        } else if(key == 6)
-        {
-            break;
-        }
-
-        MotionControl_GetMotorOutput(&motor_l, &motor_r);
-        dev = MotionControl_GetTestDeviation();
-
-        oled_show_string(0, 0, "                ");
-        oled_show_string(0, 1, "                ");
-        oled_show_string(0, 3, "                ");
-
-        snprintf(buf, sizeof(buf), "Dev:%+3d", dev);
-        oled_show_string(0, 0, buf);
-        if (dev > 0) {
-            oled_show_string(56, 0, "Exp:R");
-        } else if (dev < 0) {
-            oled_show_string(56, 0, "Exp:L");
-        } else {
-            oled_show_string(56, 0, "Exp:S");
-        }
-
-        snprintf(buf, sizeof(buf), "L:%+3d R:%+3d", motor_l, motor_r);
-        oled_show_string(0, 1, buf);
-
-        if (motor_l < motor_r) {
-            oled_show_string(0, 3, "Act:L");
-        } else if (motor_l > motor_r) {
-            oled_show_string(0, 3, "Act:R");
-        } else {
-            oled_show_string(0, 3, "Act:S");
-        }
-
-        system_delay_ms(50);
-        IWDG_ReloadCounter();
-    }
-
-    MotionControl_ExitSteerTest();
-    MenuRender(1);
-}
-
 // ======================== 出线测试页面 ========================
 
 void track_test_page(void)
@@ -319,32 +262,37 @@ void menu_demo_init(void)
 {
     // ---- 首页 ----
     add_subpage(&main_page, " Speed Tune",    &speed_page);
+    add_subpage(&main_page, " Camera PD",     &camera_pd_page);
     add_subpage(&main_page, " Data",         &data_page);
     //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
     add_func(&main_page,  " Camera",         camera_start_display);
     add_func(&main_page,  " Motor Test",     motor_test_page);
-    add_func(&main_page,  " Steer Test",     steer_test_page);
     add_func(&main_page,  " Track Test",     track_test_page);
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
 
-    // ---- 速度调参页（实时修改，按 ENTER 保存到 Flash） ----
+    // ---- 速度与寻线参数页（修改后立即生效） ----
     add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
-    add_value_float(&speed_page, "KSteer", &g_mc_k_steer,   0.1f, ksteer_changed);
-    add_value_float(&speed_page, "CurveGain", &g_mc_curve_gain, 0.1f, curve_gain_changed);
-    add_value_float(&speed_page, "CurveDcl", &g_mc_curve_speed_coef, 0.1f, curve_speed_coef_changed);
-    add_value(&speed_page, "TrackTH", &g_mc_track_threshold, 1, track_th_changed);
+    add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, aim_row_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
+    add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, track_th_changed);
     add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, auto_run_timeout_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
+
+    // ---- 摄像头 PD 页（范围由回调限制：Kp/Kd 0~10，Alpha 0~1，MaxOut 0~50） ----
+    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 0.1f, camera_pd_changed);
+    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 0.1f, camera_pd_changed);
+    add_value_float(&camera_pd_page, "PD_Alpha", &g_camera_pd.alpha, 0.05f, camera_pd_changed);
+    add_value_float(&camera_pd_page, "PD_MaxOut", &g_camera_pd.fMax_Out, 1.0f, camera_pd_changed);
+    add_func(&camera_pd_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 自动巡线页 ----
     add_switc(&auto_run_page, "Run",  &g_auto_run_switch, auto_run_operate);
 
     // ---- 数据页（动态刷新，显示控制状态） ----
     data_page.dymantic_page = 1;
-    add_value(&data_page, "deviation",  &disp_dev,  1, NULL);
-    add_value(&data_page, "curveDeg", &disp_curve, 1, NULL);
-    add_value_float(&data_page, "gyroZ ctrl", &disp_gyro, 0.1f, NULL);
+    add_value(&data_page, "Deviation",  &disp_dev,  1, NULL);
+    add_value_float(&data_page, "GyroZ", &disp_gyro, 0.1f, NULL);
+    add_value_float(&data_page, "PD_Output", &disp_pd_output, 0.1f, NULL);
     add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
     add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);
 

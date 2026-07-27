@@ -11,6 +11,7 @@
 #define CODE_CONFIG_H_
 
 #include "zf_common_headfile.h"
+#include "General_algorithm.h"
 
 // IMU 数据结构体
 typedef struct {
@@ -41,13 +42,11 @@ extern uint8       imu_init_ok;
 
 // 运动控制参数（运行时可变，Flash 持久化）
 extern int16  g_mc_cruise_speed;
-extern float  g_mc_k_steer;
-extern float  g_mc_curve_gain;
-extern int16  g_mc_out_track_rows;
+extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
 extern int16  g_mc_auto_run_timeout;
-extern float  g_mc_curve_speed_coef;
+extern tag_PD_T g_camera_pd;
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

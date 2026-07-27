@@ -23,6 +23,7 @@ struct item                                     //菜单选项
         func,
         value_float,
         value_int32,
+        value_uint8,
         title
     }type;
 

@@ -88,7 +88,7 @@ void add_value_uint8(struct page * tg, char * name, unsigned char* v, uint8_t dt
     struct item it;
     uint8 i;
 
-    it.type = value;
+    it.type = value_uint8;
     for(i=0;i<10 && name[i];i++)
             it.name[i] = name[i];
     it.name[i] = 0;
@@ -287,6 +287,15 @@ void MenuRender(char full_update)
                     }
                     break;
                 }
+                case value_uint8:
+                {
+                    if(!navigate[cntpage]->dymantic_page)
+                    {
+                        tmp = *((uint8*)navigate[cntpage]->itemlist[i].addr);
+                        oled_show_int((uint8)14*6,(uint8)(i - navigate[cntpage]->rpos),(int16)tmp,6);
+                    }
+                    break;
+                }
                 case value_float:
                 {
                     if(!navigate[cntpage]->dymantic_page)
@@ -316,6 +325,12 @@ void MenuRender(char full_update)
                     {
                         int16 tmpv = *((int16*)navigate[cntpage]->itemlist[i].addr);
                         oled_show_int(15*6,i - navigate[cntpage]->rpos,tmpv,6);
+                        break;
+                    }
+                    case value_uint8:
+                    {
+                        uint8 tmpv = *((uint8*)navigate[cntpage]->itemlist[i].addr);
+                        oled_show_int(15*6,i - navigate[cntpage]->rpos,(int16)tmpv,6);
                         break;
                     }
                     case value_int32:
@@ -414,6 +429,16 @@ void MenuCmd(char cmd)
                         void (*func)() = navigate[cntpage]->itemlist[navigate[cntpage]->pos].chf;
                         if(func) func();
                     }
+                    if(navigate[cntpage]->itemlist[navigate[cntpage]->pos].type == value_uint8)
+                    {
+                        uint8 *value_addr = (uint8*)navigate[cntpage]->itemlist[navigate[cntpage]->pos].addr;
+                        uint32 next_value = (uint32)(*value_addr)
+                                          + (uint32)navigate[cntpage]->itemlist[navigate[cntpage]->pos].dlt;
+                        *value_addr = (next_value > 255U) ? 255U : (uint8)next_value;
+
+                        void (*func)() = navigate[cntpage]->itemlist[navigate[cntpage]->pos].chf;
+                        if(func) func();
+                    }
                     if(navigate[cntpage]->itemlist[navigate[cntpage]->pos].type == value_int32)
                     {
                         *((int32*)navigate[cntpage]->itemlist[navigate[cntpage]->pos].addr) += navigate[cntpage]->itemlist[navigate[cntpage]->pos].dlt;
@@ -437,6 +462,16 @@ void MenuCmd(char cmd)
                     if(navigate[cntpage]->itemlist[navigate[cntpage]->pos].type == value)
                     {
                         *((int16*)navigate[cntpage]->itemlist[navigate[cntpage]->pos].addr) -= navigate[cntpage]->itemlist[navigate[cntpage]->pos].dlt;
+
+                        void (*func)() = navigate[cntpage]->itemlist[navigate[cntpage]->pos].chf;
+                        if(func) func();
+                    }
+                    if(navigate[cntpage]->itemlist[navigate[cntpage]->pos].type == value_uint8)
+                    {
+                        uint8 *value_addr = (uint8*)navigate[cntpage]->itemlist[navigate[cntpage]->pos].addr;
+                        uint32 delta = (uint32)navigate[cntpage]->itemlist[navigate[cntpage]->pos].dlt;
+                        *value_addr = ((uint32)(*value_addr) < delta)
+                                    ? 0U : (uint8)((uint32)(*value_addr) - delta);
 
                         void (*func)() = navigate[cntpage]->itemlist[navigate[cntpage]->pos].chf;
                         if(func) func();

@@ -15,7 +15,7 @@
 #include "zf_common_headfile.h"
 #include "motor.h"
 
-#define MOTOR_PWM_FREQ  10000
+#define MOTOR_PWM_FREQ  17000
 
 #define MOTOR1_PWM_FORWARD   TIM10_PWM_MAP3_CH1_D1
 #define MOTOR1_PWM_BACKWARD  TIM10_PWM_MAP3_CH2_D3

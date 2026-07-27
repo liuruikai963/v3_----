@@ -26,6 +26,7 @@
 
 static sd_info_struct            sd_card_info;                               // SD 卡信息结构体
 static uint8                     sd_initialized = 0;                         // SD 卡初始化标志 0=未初始化 1=已初始化
+static uint8                     sd_test_buffer[SD_BLOCK_SIZE];              // 启动自检读取缓冲区
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     SD 片选信号拉低
@@ -262,6 +263,46 @@ uint8 sd_init (void)
 uint32 sd_get_block_count (void)
 {
     return sd_card_info.block_count;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介      SD 卡启动自检
+// 参数说明     void
+// 返回参数     void
+// 使用示例     sd_boot_test();
+// 备注信息     初始化 SD 卡并只读 0 号扇区，不修改卡内数据；失败时提示后继续启动
+//-------------------------------------------------------------------------------------------------------------------
+void sd_boot_test (void)
+{
+    uint8 result;
+
+    oled_clear();
+    oled_show_string(0, 0, "SD init...");
+
+    result = sd_init();
+    if(result != 0)
+    {
+        oled_clear();
+        oled_show_string(0, 0, "SD init FAIL");
+        oled_show_string(0, 1, "skip SD");
+        system_delay_ms(1500);  // 不影响巡线，提示后继续
+        return;
+    }
+
+    result = SD_read_sector_data(sd_test_buffer, 0, 1);
+    oled_clear();
+    if(result == 0)
+    {
+        oled_show_string(0, 0, "SD test OK");
+        oled_show_string(0, 1, "sectors:");
+        oled_show_uint(48, 1, sd_get_block_count(), 10);
+    }
+    else
+    {
+        oled_show_string(0, 0, "SD read FAIL");
+        oled_show_string(0, 1, "skip SD");
+    }
+    system_delay_ms(1500);
 }
 
 //-------------------------------------------------------------------------------------------------------------------

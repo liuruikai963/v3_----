@@ -95,6 +95,7 @@ code/Scene_optimization_algorithm.o: \
  D:\MRS\project\summer\v3_修改引脚\v3\code/menu.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/Motion\ Control.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/Scene_optimization_algorithm.h \
+ D:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.h
 
 D:/MRS/project/summer/v3_修改引脚/v3/code/Scene_optimization_algorithm.h:
@@ -286,5 +287,7 @@ D:\MRS\project\summer\v3_修改引脚\v3\code/menu.h:
 D:\MRS\project\summer\v3_修改引脚\v3\code/Motion\ Control.h:
 
 D:\MRS\project\summer\v3_修改引脚\v3\code/Scene_optimization_algorithm.h:
+
+D:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.h:
 
 D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.h:
