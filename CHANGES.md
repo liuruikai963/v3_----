@@ -7,6 +7,25 @@
 
 ---
 
+### 2026-07-25 23:00 | 统一模式架构 + 摄像头纯PD + 全面注释
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 统一模式枚举 | Motion Control.h | MC_MODE_IDLE/AUTO_RUN/CAMERA_PREVIEW/MOTOR_TEST/MONITOR，替代多个布尔标志 |
+| 统一SetMode接口 | Motion Control.c/h | 替代之前 Enter/Exit 零散接口，切换前自动停电机+清PD |
+| 统一GetStatus接口 | Motion Control.c/h | 一次读取全部运行状态（偏差/姿态/PD输出/电机/阈值等） |
+| 摄像头纯PD控制 | config.c | Kp=0.50, Kd=0.30, alpha=0.30, max_out=50，无IMU参与 |
+| 删除坡道补偿 | Motion Control.c | 删除 pitch 坡道速度补偿 |
+| 删除KSteer/CurveGain/Dcl | config.c/h/flash.c | 旧弯道参数已移除，Flash版本号升至0x00010006 |
+| 图像处理提取 | General_algorithm.c/h | 3×3滤波/Otsu/最长白列搜线独立为可调用函数 |
+| 手动参数移入.h | Motion Control.h | MC_MOTOR_LIMIT/MC_OUT_TRACK_ROWS/MC_GYRO_LPF_ALPHA |
+| 出线检测改为整行平均 | Motion Control.c | 近车3行像素总平均值 vs TrackTH |
+| 丢线完全停+锁定 | Motion Control.c | motor_stop_all + g_auto_run_locked，需退出重进 |
+| SD失败跳过 | main.c | SD init/read 失败不再卡死，显示"skip SD" |
+| TIM2 10ms→5ms | main.c | pit_ms_init(TIM2_PIT,5)，超时倒计时同步×200 |
+| 删除TIM3 | main.c/isr.c | 空中断处理已删除 |
+| 添加全面中文注释 | Motion Control.c/h / main.c / isr.c | 所有公共接口+内部函数+关键逻辑 |
+
 ### 2026-07-25 18:00 | 丢线完全停车
 
 | 改动 | 文件 | 详情 |

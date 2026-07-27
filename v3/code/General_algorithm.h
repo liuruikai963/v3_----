@@ -1,12 +1,29 @@
 /*
  * General_algorithm.h
  *
- * 通用控制算法模块。
- * 当前提供位置式 PD，后续其他通用算法也统一放在本模块中。
+ * 通用算法模块。
+ * 当前提供基础图像处理算法和位置式 PD，后续通用算法也统一放在本模块中。
  */
 
 #ifndef CODE_GENERAL_ALGORITHM_H_
 #define CODE_GENERAL_ALGORITHM_H_
+
+#include "zf_common_typedef.h"
+
+void AverageFilter3x3(const uint8 *source, uint8 *output,
+                      uint16 width, uint16 height);
+uint8 OtsuMethod(const uint8 *image, uint16 width, uint16 height);
+void LongestWhiteColumnSearch(const uint8 *image,
+                              uint16 width,
+                              uint16 height,
+                              uint8 threshold,
+                              int16 *left_edge,
+                              int16 *right_edge,
+                              int16 *center_line,
+                              uint8 *left_found,
+                              uint8 *right_found,
+                              int16 *left_max_count,
+                              int16 *right_max_count);
 
 typedef struct
 {

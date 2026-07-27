@@ -294,35 +294,10 @@ void TIM2_IRQHandler(void)
 {
     if(TIM_GetITStatus(TIM2, TIM_IT_Update) != RESET)
     {
-        TIM_ClearITPendingBit(TIM2, TIM_IT_Update);
-
-        // Bounded 100 Hz work only. Frame processing runs in main().
+        // 轻量控制节拍（5ms），重计算任务在 main() 中执行
         MotionControl_ControlTick();
-    }
-}
 
-void TIM3_IRQHandler(void)
-{
-    if(TIM_GetITStatus(TIM3, TIM_IT_Update) != RESET)
-    {
-//        send_data_to_shanwai(encoder_one_data.speed_rpm);
-
-
-//         if(imu_init_ok)
-//         {
-//             printf("acc: %.2f %.2f %.2f  gyro: %.2f %.2f %.2f\r\n",
-//                    imu660_data.acc_x, imu660_data.acc_y, imu660_data.acc_z,
-//                    imu660_data.gyro_x, imu660_data.gyro_y, imu660_data.gyro_z);
-//         }
-//         else
-//         {
-//             printf("IMU init FAIL!\r\n");
-//         }
-
-//        adc_voltage_read();
-//        printf("ADC:%.2fV\r\n", adc_voltage);
-        
-       TIM_ClearITPendingBit(TIM3, TIM_IT_Update);
+        TIM_ClearITPendingBit(TIM2, TIM_IT_Update);
     }
 }
 

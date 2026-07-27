@@ -46,39 +46,36 @@ int16 disp_motor_right = 0;
 // 刷新 imu660ra 页面数据（main 循环中调用）
 void imu_page_update(void)
 {
-    disp_dev  = MotionControl_GetDeviation();
-    disp_pd_output = MotionControl_GetPDOutput();
+    MotionControlStatus status;
+    MotionControl_GetStatus(&status);
+
+    disp_dev = status.deviation;
+    disp_pd_output = status.pd_output;
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
-    MotionControl_GetMotorOutput(&disp_motor_left, &disp_motor_right);
+    disp_motor_left = status.motor_left;
+    disp_motor_right = status.motor_right;
     // 显示控制器实际使用的 Z 轴角速度，不再显示截断后的近似整数。
-    disp_gyro = MotionControl_GetGyroZ();
+    disp_gyro = status.gyro_z;
 }
 
 // ======================== 回调函数 ========================
 
-// 参数修改回调：OLED 改动后立即同步到 MotionControl 模块内部
-static void cruise_changed(void)  { MotionControl_SetCruiseSpeed(g_mc_cruise_speed); }
-static void aim_row_changed(void) { MotionControl_SetAimRow(g_mc_aim_row); }
-static void track_th_changed(void) { MotionControl_SetTrackThreshold(g_mc_track_threshold); }
-static void deadzone_changed(void) { MotionControl_SetSteerDeadZone(g_mc_steer_deadzone); }
-static void auto_run_timeout_changed(void) { MotionControl_SetAutoRunTimeout(g_mc_auto_run_timeout); }
-static void camera_pd_changed(void)
-{
-    MotionControl_SetPDParams(g_camera_pd.fKp, g_camera_pd.fKd,
-                              g_camera_pd.alpha, g_camera_pd.fMax_Out);
-}
+// 所有 OLED 参数共用一个入口：统一限幅并同步到 MotionControl 内部。
+static void motion_params_changed(void) { MotionControl_ApplyParams(); }
 
 // Auto Run 开关回调：ON 使能巡线，OFF 停止电机
 // 超时或出线后必须退出重进才能重新开启
 static void auto_run_operate(void) {
     if (g_auto_run_switch) {
-        if (MotionControl_IsAutoRunLocked()) {
+        MotionControlStatus status;
+        MotionControl_GetStatus(&status);
+        if (status.auto_run_locked) {
             g_auto_run_switch = 0;  // 已锁，拒绝开启
             return;
         }
-        MotionControl_EnterAutoRun();
+        MotionControl_SetMode(MC_MODE_AUTO_RUN);
     } else {
-        MotionControl_ExitAutoRun();
+        MotionControl_SetMode(MC_MODE_IDLE);
     }
 }
 
@@ -148,7 +145,8 @@ void demo_load_from_sd(void)
 // 本页面不重复计算大津法，也不重新初始化摄像头。
 void camera_start_display(void)
 {
-    MotionControl_EnterCameraPreview();
+    MotionControlStatus status;
+    MotionControl_SetMode(MC_MODE_CAMERA_PREVIEW);
     oled_clear();
     oled_show_string(0, 0, "Waiting camera");
 
@@ -164,25 +162,26 @@ void camera_start_display(void)
         {
             // 算法处理 MC_IMAGE_H(70) 行；OLED 垂直翻转，row 0(近车)在底部。
             MotionControl_ProcessFrame();
+            MotionControl_GetStatus(&status);
             oled_show_gray_image_flip(
                 0, 0,
-                MotionControl_GetProcessedImage(),
+                status.processed_image,
                 MC_IMAGE_W, MC_IMAGE_H,
                 128, 64,
-                MotionControl_GetOtsuThreshold());
+                status.otsu_threshold);
         }
 
         IWDG_ReloadCounter();
     }
 
-    MotionControl_ExitCameraPreview();
+    MotionControl_SetMode(MC_MODE_IDLE);
     MenuRender(1);
 }
 
 void motor_test_page(void)
 {
     // 进入后暂停巡线和转向环；每次只测一个电机，方向与接线更容易确认。
-    MotionControl_EnterMotorTest();
+    MotionControl_SetMode(MC_MODE_MOTOR_TEST);
     oled_clear();
     oled_show_string(0, 0, "Motor Test " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
     oled_show_string(0, 3, "ALL STOP");
@@ -213,7 +212,7 @@ void motor_test_page(void)
     }
 
     // 先停车，再把电机控制权交还正常巡线算法。
-    MotionControl_ExitMotorTest();
+    MotionControl_SetMode(MC_MODE_IDLE);
     MenuRender(1);
 }
 
@@ -222,10 +221,11 @@ void motor_test_page(void)
 void track_test_page(void)
 {
     char buf[17];
+    MotionControlStatus status;
     uint8 valid;
     uint8 avg;
 
-    MotionControl_EnterCameraPreview();
+    MotionControl_SetMode(MC_MODE_CAMERA_PREVIEW);
     oled_clear();
     oled_show_string(0, 0, "Track Test");
     oled_show_string(0, 2, "OutTrack: --");
@@ -238,8 +238,9 @@ void track_test_page(void)
         if(mt9v03x_finish_flag)
         {
             MotionControl_ProcessFrame();
-            valid = MotionControl_GetLineValid();
-            avg   = MotionControl_GetNearAvg();
+            MotionControl_GetStatus(&status);
+            valid = status.line_valid;
+            avg = status.near_avg;
 
             snprintf(buf, sizeof(buf), "OutTrack: %s", valid ? " NO" : "YES");
             oled_show_string(0, 2, buf);
@@ -252,7 +253,7 @@ void track_test_page(void)
         IWDG_ReloadCounter();
     }
 
-    MotionControl_ExitCameraPreview();
+    MotionControl_SetMode(MC_MODE_IDLE);
     MenuRender(1);
 }
 
@@ -271,18 +272,18 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
 
     // ---- 速度与寻线参数页（修改后立即生效） ----
-    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1,     cruise_changed);
-    add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, aim_row_changed);
-    add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, deadzone_changed);
-    add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, track_th_changed);
-    add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, auto_run_timeout_changed);
+    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1, motion_params_changed);
+    add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);
+    add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, motion_params_changed);
+    add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, motion_params_changed);
+    add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 摄像头 PD 页（范围由回调限制：Kp/Kd 0~10，Alpha 0~1，MaxOut 0~50） ----
-    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 0.1f, camera_pd_changed);
-    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 0.1f, camera_pd_changed);
-    add_value_float(&camera_pd_page, "PD_Alpha", &g_camera_pd.alpha, 0.05f, camera_pd_changed);
-    add_value_float(&camera_pd_page, "PD_MaxOut", &g_camera_pd.fMax_Out, 1.0f, camera_pd_changed);
+    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 0.1f, motion_params_changed);
+    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 0.1f, motion_params_changed);
+    add_value_float(&camera_pd_page, "PD_Alpha", &g_camera_pd.alpha, 0.05f, motion_params_changed);
+    add_value_float(&camera_pd_page, "PD_MaxOut", &g_camera_pd.fMax_Out, 1.0f, motion_params_changed);
     add_func(&camera_pd_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 自动巡线页 ----

@@ -1,18 +1,15 @@
 /*
  * Motion Control.h
  *
- *  三轮智能车运动控制模块 —— 公开接口
+ * 三轮智能车运动控制模块 —— 精简公开接口
  *
- *  本模块内部封装了：
- *    - MT9V03X 摄像头图像处理（分块 Otsu 二值化 + 均值滤波 + 邻域约束边沿扫描）
- *    - IMU660RA 传感器采集（当前仅用于观察，不参与运动控制）
- *    - 摄像头偏差 PD 差速转向
- *    - 电机 PWM 执行
+ * 外部模块只负责：
+ *   1. 初始化；
+ *   2. 在主循环处理摄像头新帧；
+ *   3. 在 10ms 中断执行轻量控制；
+ *   4. 切换工作模式或读取统一状态。
  *
- *  外部（main / ISR）仅调用以下接口，不得直接访问模块内部数据和函数。
- *
- *  Created on: 2026年7月14日
- *      Author: 27277
+ * 图像算法、摄像头 PD、IMU 采集和电机差速均由 Motion Control.c 内部组织。
  */
 
 #ifndef MOTION_CONTROL_H_
@@ -20,117 +17,76 @@
 
 #include "zf_common_headfile.h"
 
-// 图像尺寸宏（Scene 模块也需要）
 #define MC_IMAGE_W           (MT9V03X_W)
 #define MC_IMAGE_H           (MT9V03X_H)
 
-// MC_IMAGE_H = MT9V03X_H = 70（硬件直出，无需软件裁剪）
+// ─────────── 人工调节参数（修改后需重新编译） ───────────
+#define MC_MOTOR_LIMIT        (50)    // 电机最终输出上限（含等比压缩阈值）
+#define MC_OUT_TRACK_ROWS     (3)     // 出线检测使用的近车行数
+#define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
 
-// 公开给 Scene_optimization_algorithm 读取的数组
+// 工作模式统一由 MotionControl_SetMode() 切换。
+typedef enum
+{
+    MC_MODE_IDLE = 0,        // 待机，电机停止
+    MC_MODE_AUTO_RUN,        // 正常巡线并驱动电机
+    MC_MODE_CAMERA_PREVIEW,  // 只处理/显示摄像头，电机停止
+    MC_MODE_MOTOR_TEST,      // 电机测试独占 PWM
+    MC_MODE_MONITOR          // Data 页：计算控制量但不驱动电机
+} MotionControlMode;
+
+// OLED 和调试模块一次取得完整状态，避免大量零散 Getter。
+typedef struct
+{
+    MotionControlMode mode;
+    const uint8 *processed_image;
+
+    int16 deviation;
+    float roll;
+    float pitch;
+    float yaw;
+    float gyro_z;
+    float pd_output;
+
+    int16 motor_left;
+    int16 motor_right;
+    uint8 otsu_threshold;
+    uint8 line_valid;
+    uint8 near_avg;
+    uint8 auto_run_locked;
+} MotionControlStatus;
+
+// Scene_optimization_algorithm 当前仍直接使用以下边界结果。
 extern int16 g_left_edge[];
 extern int16 g_right_edge[];
 extern int16 g_center_line[];
 extern uint8 g_boundary_left[];
 extern uint8 g_boundary_right[];
-extern int16 g_left_max_white_count;   // 左最长白列从图像底部连续向上的白点数
-extern int16 g_right_max_white_count;  // 右最长白列从图像底部连续向上的白点数
+extern int16 g_left_max_white_count;
+extern int16 g_right_max_white_count;
 
-/*===========================================================================
- * 公开接口
- *===========================================================================*/
-
-/**
- * 模块初始化
- *  内部依次调用：
- *    - motor_init()        电机 PWM + 方向引脚
- *    - mt9v03x_init()      摄像头 DVP
- *    - imu660ra_init()     IMU SPI3
- *  调用时机：main() 中，在所有外设时钟配置完成后调用一次。
- */
+/** 初始化电机、摄像头、IMU 和内部运行状态。main() 中调用一次。 */
 void MotionControl_Init(void);
 
-/**
- * 主更新函数（100Hz）
- *  单次调用完成完整控制周期：
- *    1. 读取 IMU 数据供观察
- *    2. 使用最近一帧摄像头 PD 输出计算左右电机速度
- *    3. 驱动电机执行
- *  调用时机：TIM2_IRQHandler（10ms 周期）中调用。
- *  注意：本函数内部不阻塞，必须在定时器中断上下文中运行。
- */
-void MotionControl_Update(void);
-
-/**
- * Process one completed camera frame in thread/main-loop context.
- * Heavy Otsu, boundary tracking and path fitting must not run in a timer ISR.
- */
+/** 主循环调用：检测并处理一帧摄像头图像。 */
 void MotionControl_ProcessFrame(void);
 
-/**
- * Lightweight 100 Hz control tick: IMU update, failsafe and motor output.
- * Call only from TIM2_IRQHandler.
- */
+/** TIM2 以 5ms 周期调用：执行 IMU 读取、失效保护和电机控制。 */
 void MotionControl_ControlTick(void);
 
-/**
- * 紧急停止
- *  立即将两电机 PWM 置零。
- */
+/** 立即停车并退出当前运行模式。 */
 void MotionControl_Stop(void);
 
-/** 电机测试模式：暂停巡线/转向输出，仅允许测试模块直接控制 PWM。 */
-void MotionControl_EnterMotorTest(void);
+/** 统一切换待机、巡线、摄像头、电机测试和静默监视模式。 */
+void MotionControl_SetMode(MotionControlMode mode);
+
+/** 仅在 MC_MODE_MOTOR_TEST 下有效；正数正转，负数反转。 */
 void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed);
-void MotionControl_ExitMotorTest(void);
 
-/** 图像预览模式：继续运行实际巡线图像处理，但停止所有电机输出。 */
-void MotionControl_EnterCameraPreview(void);
-void MotionControl_ExitCameraPreview(void);
-const uint8 *MotionControl_GetProcessedImage(void);
-uint8 MotionControl_GetOtsuThreshold(void);
+/** 一次读取完整运行状态。 */
+void MotionControl_GetStatus(MotionControlStatus *status);
 
-/** 自动巡线模式：允许完整控制循环（图像 + 转向 + 电机）。退出后停止电机。 */
-void MotionControl_EnterAutoRun(void);
-void MotionControl_ExitAutoRun(void);
-uint8 MotionControl_IsAutoRunLocked(void);
-void MotionControl_ClearAutoRunLock(void);
-void MotionControl_DisableMotorOutput(void);
-void MotionControl_EnableMotorOutput(void);
-
-/**
- * 获取当前车道偏差（像素单位，供 OLED 显示）
- *  正值 = 偏左，负值 = 偏右，0 = 居中。
- */
-int16 MotionControl_GetDeviation(void);
-
-/**
- * 获取 IMU 融合后的欧拉角（供 OLED 显示）
- *  roll  / pitch / yaw 单位：度
- */
-void MotionControl_GetIMUAngles(float *roll, float *pitch, float *yaw);
-float MotionControl_GetGyroZ(void);
-float MotionControl_GetPDOutput(void);
-uint8 MotionControl_GetLineValid(void);
-uint8 MotionControl_GetNearAvg(void);
-
-/**
- * 获取当前左/右电机 PWM 输出值（供 OLED 显示）
- *  范围 -100 ~ 100。
- */
-void MotionControl_GetMotorOutput(int16 *left, int16 *right);
-
-/*===========================================================================
- * 实时调参接口（OLED 菜单通过此接口修改控制参数）
- *===========================================================================*/
-
-void MotionControl_SetCruiseSpeed(int16 speed);
-void MotionControl_SetAimRow(int16 row);
-void MotionControl_SetTrackThreshold(uint8 thresh);
-void MotionControl_SetSteerDeadZone(int16 dz);
-void MotionControl_SetAutoRunTimeout(int16 sec);
-void MotionControl_SetPDParams(float kp, float kd, float alpha, float max_out);
-
-// 立即应用 config.c 中的全局变量到模块内部（Flash 加载后调用）
+/** 将 config.c 中的参数限幅并应用到运动控制。 */
 void MotionControl_ApplyParams(void);
 
 #endif /* MOTION_CONTROL_H_ */

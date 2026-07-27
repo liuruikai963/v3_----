@@ -32,6 +32,7 @@
 * 日期                                      作者                             备注
 * 2022-09-15        大W            first version
 * 2026-07-25        27277          直弯取消+pd算法
+* 2026-07-27        27277          上一个版本+可视化处理
 ********************************************************************************************************************/
 #include "zf_common_headfile.h"
 
@@ -81,9 +82,8 @@ int main (void)
     mc_param_load_from_flash();
     MotionControl_ApplyParams();
 
-    // 定时器中断：TIM2用于10ms控制任务，TIM3用于100ms串口发送ADC数据
-    pit_ms_init(TIM2_PIT,10);
-    pit_ms_init(TIM3_PIT,100);
+    // 定时器中断：TIM2 用于控制节拍（当前 5ms）
+    pit_ms_init(TIM2_PIT,5);
 
     // 独立看门狗初始化：超时约 4 秒，避免 SD 卡写入时误复位
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);    // 允许修改 IWDG 寄存器
@@ -97,10 +97,17 @@ int main (void)
 
     while(1)
     {
-        // Heavy vision work stays outside TIM2 interrupt context.
+
+
+
+        // 重计算任务（摄像头图像处理）不能在 TIM2 中断内执行
         MotionControl_ProcessFrame();
 
-        // Feed only after safety-critical background work returns.
+
+
+
+
+        // 关键安全操作完成后及时喂狗
         IWDG_ReloadCounter();
 
         // 按键扫描 -> 菜单命令处理
@@ -110,19 +117,16 @@ int main (void)
             MenuCmd(key);
             // 离开 Auto Run 页面时强制停止巡线、关闭开关并清除锁定标志
             if (prev_page == &auto_run_page && navigate[cntpage] != &auto_run_page) {
-                MotionControl_ExitAutoRun();
+                MotionControl_Stop();
                 g_auto_run_switch = 0;
-                MotionControl_ClearAutoRunLock();
             }
             // 进入 Data 页面：静默计算电机值但不输出（车不动）
             if (prev_page != &data_page && navigate[cntpage] == &data_page) {
-                MotionControl_DisableMotorOutput();
-                MotionControl_EnterAutoRun();
+                MotionControl_SetMode(MC_MODE_MONITOR);
             }
             // 离开 Data 页面：恢复，停止巡线计算
             if (prev_page == &data_page && navigate[cntpage] != &data_page) {
-                MotionControl_ExitAutoRun();
-                MotionControl_EnableMotorOutput();
+                MotionControl_SetMode(MC_MODE_IDLE);
             }
         }
 
