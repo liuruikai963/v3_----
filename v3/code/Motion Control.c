@@ -24,10 +24,13 @@
 // ─────────── 模块内部运行参数 ───────────
 // 这些参数在 config.c / config.h 中有同名全局变量（加 g_mc_ 前缀）。
 // 上电时从 Flash 加载 → ApplyParams() 同步到此处。
-static int16   g_cruise_speed = 25;    // 基准巡航速度
+static int16   g_cruise_speed = 2500;   // 基准巡航速度（10000=100%占空比）
 static int16   g_aim_row      = 35;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
 static uint8   g_track_threshold = 170;// 出线检测灰度平均值阈值
 static int16   g_steer_deadzone = 5;   // 转向死区（偏差绝对值 < 此值不转）
+static float   g_outer_gain    = 0.8f; // 外轮增益（不对称差速，OLED可调，默认0.8）
+static float   g_inner_gain    = 1.3f; // 内轮增益（不对称差速，OLED可调，默认1.3）
+static float   g_dev_lpf_alpha = 0.4f; // 偏差低通滤波系数（新数据权重）
 
 // ─────────── 图像边缘与中线（公开给 Scene 模块读取）───────────
 int16 g_left_edge[MC_IMAGE_H];
@@ -51,6 +54,7 @@ static float g_gyro_z;                 // 滤波后的 Z 轴角速度
 // 电机输出缓存
 static int16 g_motor_left;
 static int16 g_motor_right;
+static int16 g_outer_wheel;            // 当前外轮：0=直行/停止, 1=左轮, 2=右轮
 
 // 工作模式+超时（由 SetMode 管理）
 static volatile MotionControlMode g_mode = MC_MODE_IDLE;
@@ -130,8 +134,9 @@ static void mc_image_process(void) {
     if (dev_row < MC_IMAGE_H)
         g_raw_deviation = (int16)(MC_IMAGE_W / 2 - g_center_line[dev_row]);
 
-    // 7) 偏差低通滤波（0.5/0.5）— 平衡响应速度与平滑度
-    g_deviation = (int16)(g_deviation * 0.5f + g_raw_deviation * 0.5f);
+    // 7) 偏差低通滤波（OLED 可调 DevAlpha）
+    g_deviation = (int16)(g_deviation * (1.0f - g_dev_lpf_alpha)
+                        + g_raw_deviation * g_dev_lpf_alpha);
 
     // 8) 死区处理 + PD 计算（只算一次，不放在 ControlTick 重复计算 D 项）
     {
@@ -204,11 +209,22 @@ static void mc_steering_control(void) {
     // ── 限幅基准速度 ──
     base_speed = clamp_i16(base_speed, 0, MC_MOTOR_LIMIT);
 
-    // ── 差速公式：左=base+steer，右=base-steer ──
-    //  偏差>0 → PD>0 → 左快右慢（可反转）→ 右转修正
-    //  偏差<0 → PD<0 → 左慢右快（可反转）→ 左转修正
-    left  = (int16)((float)base_speed + steer);
-    right = (int16)((float)base_speed - steer);
+    // ── 不对称差速：外轮增益小、内轮增益大，缩小转弯半径 ──
+    //  steer>0(右转) → L=外轮(outer_gain), R=内轮(inner_gain)
+    //  steer<0(左转) → R=外轮(outer_gain), L=内轮(inner_gain)
+    if (steer > 0.0f) {                                                // 右转
+        left  = (int16)((float)base_speed + steer * g_outer_gain);     // 左轮外轮
+        right = (int16)((float)base_speed - steer * g_inner_gain);     // 右轮内轮
+        g_outer_wheel = 1;                                             // 左轮为外轮
+    } else if (steer < 0.0f) {                                         // 左转
+        left  = (int16)((float)base_speed + steer * g_inner_gain);     // 左轮内轮
+        right = (int16)((float)base_speed - steer * g_outer_gain);     // 右轮外轮
+        g_outer_wheel = 2;                                             // 右轮为外轮
+    } else {                                                           // 直行
+        left  = base_speed;
+        right = base_speed;
+        g_outer_wheel = 0;
+    }
 
     // ── 等比限幅 ──
     //  当左右电机任一峰值 > MC_MOTOR_LIMIT 时，等比例压缩两者。
@@ -261,6 +277,7 @@ void MotionControl_Init(void) {
     g_roll = g_pitch = g_yaw = 0.0f;           // 姿态角
     g_gyro_z = 0.0f;                           // 陀螺仪 Z 轴
     g_motor_left = g_motor_right = 0;          // 电机输出缓存
+    g_outer_wheel = 0;                         // 外轮标记清零
     g_mode = MC_MODE_IDLE;                     // 默认待机模式
     g_auto_run_ticks_left = 0;                 // 超时倒计时清零
     g_auto_run_locked = 0;                     // 巡线锁定标志清零
@@ -336,6 +353,7 @@ void MotionControl_Stop(void) {
     g_auto_run_ticks_left = 0;
     g_auto_run_locked = 0;
     g_motor_left = g_motor_right = 0;
+    g_outer_wheel = 0;
     General_PD_Clear(&g_camera_pd);
     motor_stop_all();
 }
@@ -347,8 +365,8 @@ void MotionControl_Stop(void) {
  */
 void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed) {
     if (g_mode != MC_MODE_MOTOR_TEST) return;
-    g_motor_left = clamp_i16(left_speed, -100, 100);
-    g_motor_right = clamp_i16(right_speed, -100, 100);
+    g_motor_left = clamp_i16(left_speed, -10000, 10000);
+    g_motor_right = clamp_i16(right_speed, -10000, 10000);
     motor_set_speed(MOTOR_1, g_motor_left);
     motor_set_speed(MOTOR_2, g_motor_right);
 }
@@ -399,6 +417,7 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
     status->line_valid       = g_line_valid;
     status->near_avg         = g_near_avg;
     status->auto_run_locked  = g_auto_run_locked;
+    status->outer_wheel      = g_outer_wheel;
 }
 
 /**
@@ -426,10 +445,23 @@ void MotionControl_ApplyParams(void) {
     g_mc_auto_run_timeout = clamp_i16(g_mc_auto_run_timeout, 1, 120);
     g_auto_run_timeout = g_mc_auto_run_timeout;
 
+    // 不对称差速参数：限幅后同步
+    if (g_mc_outer_gain < 0.1f) g_mc_outer_gain = 0.1f;
+    if (g_mc_outer_gain > 3.0f) g_mc_outer_gain = 3.0f;
+    g_outer_gain = g_mc_outer_gain;
+
+    if (g_mc_inner_gain < 0.1f) g_mc_inner_gain = 0.1f;
+    if (g_mc_inner_gain > 3.0f) g_mc_inner_gain = 3.0f;
+    g_inner_gain = g_mc_inner_gain;
+
+    if (g_mc_dev_lpf_alpha < 0.0f) g_mc_dev_lpf_alpha = 0.0f;
+    if (g_mc_dev_lpf_alpha > 1.0f) g_mc_dev_lpf_alpha = 1.0f;
+    g_dev_lpf_alpha = g_mc_dev_lpf_alpha;
+
     if (kp < 0.0f) kp = 0.0f;
-    if (kp > 10.0f) kp = 10.0f;
+    if (kp > 1000.0f) kp = 1000.0f;
     if (kd < 0.0f) kd = 0.0f;
-    if (kd > 10.0f) kd = 10.0f;
+    if (kd > 1000.0f) kd = 1000.0f;
     if (alpha < 0.0f) alpha = 0.0f;
     if (alpha > 1.0f) alpha = 1.0f;
     if (max_out < 0.0f) max_out = 0.0f;

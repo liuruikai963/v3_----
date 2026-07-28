@@ -21,7 +21,7 @@
 #define MC_IMAGE_H           (MT9V03X_H)
 
 // ─────────── 人工调节参数（修改后需重新编译） ───────────
-#define MC_MOTOR_LIMIT        (50)    // 电机最终输出上限（含等比压缩阈值）
+#define MC_MOTOR_LIMIT        (5500)  // 电机最终输出上限（10000=100%占空比）
 #define MC_OUT_TRACK_ROWS     (3)     // 出线检测使用的近车行数
 #define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
 
@@ -54,6 +54,7 @@ typedef struct
     uint8 line_valid;
     uint8 near_avg;
     uint8 auto_run_locked;
+    int16 outer_wheel;       // 0=直行/停止, 1=左轮外轮(右转), 2=右轮外轮(左转)
 } MotionControlStatus;
 
 // Scene_optimization_algorithm 当前仍直接使用以下边界结果。

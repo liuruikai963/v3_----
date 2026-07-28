@@ -342,7 +342,7 @@ void MenuRender(char full_update)
                     case value_float:
                     {
                         float tmpv = *((float*)navigate[cntpage]->itemlist[i].addr);
-                        oled_show_float(14*6,i - navigate[cntpage]->rpos,tmpv,2, 4);
+                        oled_show_float(14*6,i - navigate[cntpage]->rpos,tmpv,3, 3);
                         break;
                     }
                     default: break;

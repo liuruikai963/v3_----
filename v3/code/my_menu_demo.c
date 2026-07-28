@@ -18,7 +18,7 @@
 #include <stdio.h>
 
 #define DEMO_SD_MAGIC       0x53444445u
-#define MOTOR_TEST_SPEED    10
+#define MOTOR_TEST_SPEED    1500
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
 
@@ -42,9 +42,10 @@ float disp_gyro = 0.0f;
 float disp_pd_output = 0.0f;
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
+int16 disp_outer_wheel = 0;     // 外轮：0=直行, 1=左轮, 2=右轮
 
-// 刷新 imu660ra 页面数据（main 循环中调用）
-void imu_page_update(void)
+// 刷新 Data 页面数据（main 循环中调用）
+void data_page_update(void)
 {
     MotionControlStatus status;
     MotionControl_GetStatus(&status);
@@ -54,7 +55,8 @@ void imu_page_update(void)
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     disp_motor_left = status.motor_left;
     disp_motor_right = status.motor_right;
-    // 显示控制器实际使用的 Z 轴角速度，不再显示截断后的近似整数。
+    disp_outer_wheel = status.outer_wheel;
+    // 显示控制器实际使用的 Z 轴角速度。
     disp_gyro = status.gyro_z;
 }
 
@@ -183,7 +185,7 @@ void motor_test_page(void)
     // 进入后暂停巡线和转向环；每次只测一个电机，方向与接线更容易确认。
     MotionControl_SetMode(MC_MODE_MOTOR_TEST);
     oled_clear();
-    oled_show_string(0, 0, "Motor Test " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+    oled_show_string(0, 0, "Motor Test " STRINGIFY_VALUE(MOTOR_TEST_SPEED));
     oled_show_string(0, 3, "ALL STOP");
 
     while(1)
@@ -272,18 +274,20 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
 
     // ---- 速度与寻线参数页（修改后立即生效） ----
-    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 1, motion_params_changed);
+    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 50, motion_params_changed);
     add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, motion_params_changed);
     add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, motion_params_changed);
     add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, motion_params_changed);
+    add_value_float(&speed_page, "OuterGain", &g_mc_outer_gain, 0.1f, motion_params_changed);
+    add_value_float(&speed_page, "InnerGain", &g_mc_inner_gain, 0.1f, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
-    // ---- 摄像头 PD 页（范围由回调限制：Kp/Kd 0~10，Alpha 0~1，MaxOut 0~50） ----
-    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 0.1f, motion_params_changed);
-    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 0.1f, motion_params_changed);
+    // ---- 摄像头 PD 页（Kp/Kd 0~1000，Alpha/DevAlpha 0~1） ----
+    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 1.0f, motion_params_changed);
+    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 1.0f, motion_params_changed);
     add_value_float(&camera_pd_page, "PD_Alpha", &g_camera_pd.alpha, 0.05f, motion_params_changed);
-    add_value_float(&camera_pd_page, "PD_MaxOut", &g_camera_pd.fMax_Out, 1.0f, motion_params_changed);
+    add_value_float(&camera_pd_page, "DevAlpha", &g_mc_dev_lpf_alpha, 0.05f, motion_params_changed);
     add_func(&camera_pd_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 自动巡线页 ----
@@ -296,6 +300,7 @@ void menu_demo_init(void)
     add_value_float(&data_page, "PD_Output", &disp_pd_output, 0.1f, NULL);
     add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
     add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);
+    add_value(&data_page, "OuterWheel", &disp_outer_wheel, 1, NULL);
 
     // ---- test 页：demo 修改后立即保存到 SD 卡 ----
     add_title(&test_page, "test", 4);

@@ -133,8 +133,16 @@ int main (void)
         // 如果当前在动态页面，无按键时也刷新数据
         if(!key && navigate[cntpage] && navigate[cntpage]->dymantic_page)
         {
-            imu_page_update();
+            data_page_update();
             MenuRender(0);
+
+            // 覆盖 OuterWheel 数值为可读文字：显示 "  L" 或 "  R"
+            extern int16 disp_outer_wheel;
+            if (disp_outer_wheel == 1)
+                oled_show_string(15*6, 5, "   L  ");
+            else if (disp_outer_wheel == 2)
+                oled_show_string(15*6, 5, "   R  ");
+
             // Keep processing camera frames while throttling OLED refresh.
             for(uint8 refresh_wait = 0; refresh_wait < 5; refresh_wait++)
             {

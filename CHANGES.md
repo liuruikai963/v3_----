@@ -6,6 +6,27 @@
 > 记录顺序：新 → 旧（顶部最新）。
 
 ---
+### 2026-07-27 | PWM 精度升级：全部 ×100 统一为 0~10000 范围
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| PWM 精度提升 | motor.c/h | motor_set_speed 范围 -100→±10000，pwm_duty 直接输出（去掉 ×100），uint8→uint16 |
+| 电机上限调整 | Motion Control.h | MC_MOTOR_LIMIT 50→5000 |
+| 默认值 ×100 | config.c | Cruise=3100, Kp=65.0, Kd=85.0, MaxOut=5000, DeadZone/AimRow/TrackTH 不变 |
+| 转向控制适配 | Motion Control.c | clamp/clamp_i16 限幅自动跟随 MC_MOTOR_LIMIT=5000，SetMotorTest 适配新范围 |
+| OLED 步长调整 | my_menu_demo.c | Cruise 步长 50, Kp/Kd 步长 5.0, MaxOut 步长 100, MOTOR_TEST_SPEED=1500 |
+| Flash 版本升级 | flash.c | 版本号 0x00020000→0x00030000，验证范围 ×100，旧数据自动作废 |
+
+### 2026-07-27 | 不对称差速转向 + OLED 可调外/内轮系数 + Data 页显示外轮
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 不对称差速公式 | Motion Control.c | 外轮×OuterGain(默认0.8)、内轮×InnerGain(默认1.3)，缩小转弯半径 |
+| 新增参数 | config.c/h | g_mc_outer_gain=0.8f, g_mc_inner_gain=1.3f，OLED 可调 |
+| 外轮方向检测 | Motion Control.c/h | g_outer_wheel: 0=直行, 1=左轮外轮(右转), 2=右轮外轮(左转) |
+| Speed Tune 页扩展 | my_menu_demo.c | 新增 OuterGain(float, 步长0.1) 和 InnerGain(float, 步长0.1) |
+| Data 页新增 | my_menu_demo.c | 新增 OuterWheel 实时显示当前外轮 |
+| ApplyParams 同步 | Motion Control.c | 外/内轮系数限幅 0.1~3.0 后同步到内部变量 |
 
 ### 2026-07-25 23:00 | 统一模式架构 + 摄像头纯PD + 全面注释
 

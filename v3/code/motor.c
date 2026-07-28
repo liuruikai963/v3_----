@@ -22,10 +22,10 @@
 #define MOTOR2_PWM_FORWARD   TIM10_PWM_MAP3_CH4_D7
 #define MOTOR2_PWM_BACKWARD  TIM10_PWM_MAP3_CH3_D5
 
-static volatile uint8 g_motor1_pwm1_duty = 0;
-static volatile uint8 g_motor1_pwm2_duty = 0;
-static volatile uint8 g_motor2_pwm1_duty = 0;
-static volatile uint8 g_motor2_pwm2_duty = 0;
+static volatile uint16 g_motor1_pwm1_duty = 0;
+static volatile uint16 g_motor1_pwm2_duty = 0;
+static volatile uint16 g_motor2_pwm1_duty = 0;
+static volatile uint16 g_motor2_pwm2_duty = 0;
 
 void motor_init(void)
 {
@@ -48,12 +48,13 @@ void motor_init(void)
 
 void motor_set_speed(motor_num_enum motor, int16 speed)
 {
+    // speed: -10000~10000，10000=100%占空比
     uint32 pwm_duty;
     pwm_channel_enum forward_pwm;
     pwm_channel_enum backward_pwm;
 
-    if (speed > 100)  speed = 100;
-    if (speed < -100) speed = -100;
+    if (speed > 10000)  speed = 10000;
+    if (speed < -10000) speed = -10000;
 
     pwm_duty = (speed < 0) ? (-speed) : speed;
     forward_pwm  = (motor == MOTOR_1) ? MOTOR1_PWM_FORWARD : MOTOR2_PWM_FORWARD;
@@ -64,25 +65,23 @@ void motor_set_speed(motor_num_enum motor, int16 speed)
     pwm_set_duty(backward_pwm, 0);
 
     if (speed > 0)
-        pwm_set_duty(forward_pwm, pwm_duty * 100);
+        pwm_set_duty(forward_pwm, pwm_duty);
     else if (speed < 0)
-        pwm_set_duty(backward_pwm, pwm_duty * 100);
+        pwm_set_duty(backward_pwm, pwm_duty);
 
     if (motor == MOTOR_1)
     {
-        // 左电机：PWM1=D1 正转，PWM2=D3 反转；记录值必须与实际输出引脚一致。
-        g_motor1_pwm1_duty = (speed > 0) ? (uint8)pwm_duty : 0;
-        g_motor1_pwm2_duty = (speed < 0) ? (uint8)pwm_duty : 0;
+        g_motor1_pwm1_duty = (speed > 0) ? (uint16)pwm_duty : 0;
+        g_motor1_pwm2_duty = (speed < 0) ? (uint16)pwm_duty : 0;
     }
     else
     {
-        // 右电机：PWM1=D5 反转，PWM2=D7 正转。
-        g_motor2_pwm1_duty = (speed < 0) ? (uint8)pwm_duty : 0;
-        g_motor2_pwm2_duty = (speed > 0) ? (uint8)pwm_duty : 0;
+        g_motor2_pwm1_duty = (speed < 0) ? (uint16)pwm_duty : 0;
+        g_motor2_pwm2_duty = (speed > 0) ? (uint16)pwm_duty : 0;
     }
 }
 
-void motor_get_pwm_duty(motor_num_enum motor, uint8 *pwm1_duty, uint8 *pwm2_duty)
+void motor_get_pwm_duty(motor_num_enum motor, uint16 *pwm1_duty, uint16 *pwm2_duty)
 {
     if (motor == MOTOR_1)
     {

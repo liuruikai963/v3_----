@@ -26,7 +26,7 @@ typedef enum
 
 void motor_init(void);
 void motor_set_speed(motor_num_enum motor, int16 speed);
-void motor_get_pwm_duty(motor_num_enum motor, uint8 *pwm1_duty, uint8 *pwm2_duty);
+void motor_get_pwm_duty(motor_num_enum motor, uint16 *pwm1_duty, uint16 *pwm2_duty);
 void motor_stop_all(void);
 void send_data_to_shanwai(int16_t data1);
 
