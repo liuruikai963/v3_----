@@ -14,7 +14,9 @@
 
 extern struct page main_page;
 extern struct page speed_page;
-extern struct page camera_pd_page;
+extern struct page drive_tune_page;
+extern struct page straight_tune_page;
+extern struct page curve_tune_page;
 extern struct page data_page;
 extern struct page test_page;
 extern struct page auto_run_page;

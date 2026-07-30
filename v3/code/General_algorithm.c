@@ -5,6 +5,7 @@
  *   - 3×3 均值滤波
  *   - 大津法
  *   - 最长白列边界搜索
+ *   - 最小二乘直线拟合
  *   - 位置式 PD
  *
  * 位置式 PD：
@@ -312,6 +313,48 @@ void LongestWhiteColumnSearch(const uint8 *image,
 
     // 保留与原算法一致的有效行统计过程，当前调用者暂不使用该结果。
     (void)valid_count;
+}
+
+/**
+ * @brief  最小二乘法拟合中线斜率
+ * @param  center_line 连续中线数组，center_line[0] 对应 row0
+ * @param  point_count 从 row0 开始参与拟合的点数
+ * @param  slope       输出：center = slope * row + intercept 中的 slope
+ * @retval 1=拟合成功，0=输入无效或分母为0
+ *
+ * @note
+ * row 是图像纵向坐标，center_line[row] 是中线横坐标。
+ * 因此 slope 表示中线横坐标随行号变化的速度，不是实际物理角度。
+ */
+uint8 LeastSquaresFit(const int16 *center_line,
+                      uint8 point_count,
+                      float *slope)
+{
+    float sum_row = 0.0f;
+    float sum_center = 0.0f;
+    float sum_row2 = 0.0f;
+    float sum_row_center = 0.0f;
+    float denominator;
+    uint8 row;
+
+    if (center_line == 0 || slope == 0 || point_count < 2U) return 0;
+
+    for (row = 0; row < point_count; row++)
+    {
+        float x = (float)row;
+        float y = (float)center_line[row];
+        sum_row += x;
+        sum_center += y;
+        sum_row2 += x * x;
+        sum_row_center += x * y;
+    }
+
+    denominator = (float)point_count * sum_row2 - sum_row * sum_row;
+    if (denominator > -0.000001f && denominator < 0.000001f) return 0;
+
+    *slope = ((float)point_count * sum_row_center
+            - sum_row * sum_center) / denominator;
+    return 1;
 }
 
 static float general_limit_float(float value, float limit)

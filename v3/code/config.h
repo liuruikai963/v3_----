@@ -41,15 +41,17 @@ extern tag_IMU_T   imu660_data;
 extern uint8       imu_init_ok;
 
 // 运动控制参数（运行时可变，Flash 持久化）
-extern int16  g_mc_cruise_speed;
+extern int16  g_mc_straight_cruise_speed;
+extern int16  g_mc_curve_cruise_speed;
 extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
 extern int16  g_mc_auto_run_timeout;
-extern float  g_mc_outer_gain;
-extern float  g_mc_inner_gain;
 extern float  g_mc_dev_lpf_alpha;
-extern tag_PD_T g_camera_pd;
+extern float  g_mc_curve_threshold;
+extern int16  g_mc_gyro_kd;
+extern tag_PD_T g_straight_pd;
+extern tag_PD_T g_curve_pd;
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

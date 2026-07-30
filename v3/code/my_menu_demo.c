@@ -25,7 +25,9 @@
 // ======================== 菜单页面定义 ========================
 struct page main_page    = {0};
 struct page speed_page   = {0};
-struct page camera_pd_page = {0};
+struct page drive_tune_page = {0};
+struct page straight_tune_page = {0};
+struct page curve_tune_page = {0};
 struct page data_page    = {0};
 struct page test_page    = {0};
 struct page auto_run_page = {0};
@@ -40,9 +42,11 @@ static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 int16 disp_dev  = 0;
 float disp_gyro = 0.0f;
 float disp_pd_output = 0.0f;
+float disp_gyro_output = 0.0f;
+float disp_slope = 0.0f;
+char disp_road[8] = "STR";
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
-int16 disp_outer_wheel = 0;     // 外轮：0=直行, 1=左轮, 2=右轮
 
 // 刷新 Data 页面数据（main 循环中调用）
 void data_page_update(void)
@@ -52,10 +56,16 @@ void data_page_update(void)
 
     disp_dev = status.deviation;
     disp_pd_output = status.pd_output;
+    disp_gyro_output = status.gyro_output;
+    disp_slope = status.slope;
+    if (status.cross_active)
+        strcpy(disp_road, "CROSS ");
+    else
+        strcpy(disp_road,
+               status.road_type == MC_ROAD_CURVE ? "CURVE " : "STR   ");
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     disp_motor_left = status.motor_left;
     disp_motor_right = status.motor_right;
-    disp_outer_wheel = status.outer_wheel;
     // 显示控制器实际使用的 Z 轴角速度。
     disp_gyro = status.gyro_z;
 }
@@ -265,7 +275,7 @@ void menu_demo_init(void)
 {
     // ---- 首页 ----
     add_subpage(&main_page, " Speed Tune",    &speed_page);
-    add_subpage(&main_page, " Camera PD",     &camera_pd_page);
+    add_subpage(&main_page, " Drive Tune",    &drive_tune_page);
     add_subpage(&main_page, " Data",         &data_page);
     //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
     add_func(&main_page,  " Camera",         camera_start_display);
@@ -273,22 +283,56 @@ void menu_demo_init(void)
     add_func(&main_page,  " Track Test",     track_test_page);
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
 
-    // ---- 速度与寻线参数页（修改后立即生效） ----
-    add_value(&speed_page, "Cruise",   &g_mc_cruise_speed, 50, motion_params_changed);
+    // ---- 速度与寻线参数页（共6项，不产生滚动） ----
     add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, motion_params_changed);
     add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, motion_params_changed);
     add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, motion_params_changed);
-    add_value_float(&speed_page, "OuterGain", &g_mc_outer_gain, 0.1f, motion_params_changed);
-    add_value_float(&speed_page, "InnerGain", &g_mc_inner_gain, 0.1f, motion_params_changed);
+    add_value_float_format(&speed_page, "DevAlpha", &g_mc_dev_lpf_alpha,
+                           0.05f, 1, 2, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
-    // ---- 摄像头 PD 页（Kp/Kd 0~1000，Alpha/DevAlpha 0~1） ----
-    add_value_float(&camera_pd_page, "PD_Kp", &g_camera_pd.fKp, 1.0f, motion_params_changed);
-    add_value_float(&camera_pd_page, "PD_Kd", &g_camera_pd.fKd, 1.0f, motion_params_changed);
-    add_value_float(&camera_pd_page, "PD_Alpha", &g_camera_pd.alpha, 0.05f, motion_params_changed);
-    add_value_float(&camera_pd_page, "DevAlpha", &g_mc_dev_lpf_alpha, 0.05f, motion_params_changed);
-    add_func(&camera_pd_page, " [Save Flash]", mc_param_save_callback);
+    // ---- 驱动调参总页（共5项，不产生滚动） ----
+    add_subpage(&drive_tune_page, " Straight", &straight_tune_page);
+    add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
+    add_value_float_format(&drive_tune_page, "CurveTH",
+                           &g_mc_curve_threshold,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value(&drive_tune_page, "GyroKd",
+              &g_mc_gyro_kd, 1, motion_params_changed);
+    add_func(&drive_tune_page, " [Save Flash]", mc_param_save_callback);
+
+    // ---- 直道参数页：Cruise + 完整PD（共5项） ----
+    add_value(&straight_tune_page, "Cruise",
+              &g_mc_straight_cruise_speed, 100, motion_params_changed);
+    add_value_float_format(&straight_tune_page, "Kp",
+                           &g_straight_pd.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&straight_tune_page, "Kd",
+                           &g_straight_pd.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&straight_tune_page, "Alpha",
+                           &g_straight_pd.alpha,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value_float_format(&straight_tune_page, "MaxOut",
+                           &g_straight_pd.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
+
+    // ---- 弯道参数页：Cruise + 完整PD（共5项） ----
+    add_value(&curve_tune_page, "Cruise",
+              &g_mc_curve_cruise_speed, 100, motion_params_changed);
+    add_value_float_format(&curve_tune_page, "Kp",
+                           &g_curve_pd.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&curve_tune_page, "Kd",
+                           &g_curve_pd.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&curve_tune_page, "Alpha",
+                           &g_curve_pd.alpha,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value_float_format(&curve_tune_page, "MaxOut",
+                           &g_curve_pd.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
 
     // ---- 自动巡线页 ----
     add_switc(&auto_run_page, "Run",  &g_auto_run_switch, auto_run_operate);
@@ -296,11 +340,17 @@ void menu_demo_init(void)
     // ---- 数据页（动态刷新，显示控制状态） ----
     data_page.dymantic_page = 1;
     add_value(&data_page, "Deviation",  &disp_dev,  1, NULL);
-    add_value_float(&data_page, "GyroZ", &disp_gyro, 0.1f, NULL);
-    add_value_float(&data_page, "PD_Output", &disp_pd_output, 0.1f, NULL);
+    add_value_float_format(&data_page, "GyroZ",
+                           &disp_gyro, 0.1f, 3, 2, NULL);
+    add_value_float_format(&data_page, "PD_Output",
+                           &disp_pd_output, 0.1f, 5, 1, NULL);
+    add_value_float_format(&data_page, "GyroOut",
+                           &disp_gyro_output, 0.1f, 5, 1, NULL);
+    add_value_float_format(&data_page, "Slope",
+                           &disp_slope, 0.1f, 3, 2, NULL);
+    add_text(&data_page, "Road", disp_road);
     add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
     add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);
-    add_value(&data_page, "OuterWheel", &disp_outer_wheel, 1, NULL);
 
     // ---- test 页：demo 修改后立即保存到 SD 卡 ----
     add_title(&test_page, "test", 4);

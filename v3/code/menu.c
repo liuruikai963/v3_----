@@ -138,16 +138,57 @@ void add_title(struct page * tg, char * name, char length)
 //-------------------------------------------------------------------------------------------------------------------
 void add_value_float(struct page * tg, char * name, float * v, float dt, void (*changedCallBack)())
 {
+    add_value_float_format(tg, name, v, dt, 3, 3, changedCallBack);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+//  @brief      添加可指定整数/小数显示位数的float参数项
+//-------------------------------------------------------------------------------------------------------------------
+void add_value_float_format(struct page * tg, char * name, float * v, float dt,
+                            uint8 int_digits, uint8 frac_digits,
+                            void (*changedCallBack)())
+{
     struct item it;
     uint8 i;
+
+    /*
+     * 菜单浮点数从 x=78 开始显示，128列屏幕最多剩50像素，
+     * 即最多容纳8个6像素字符（符号、整数、小数点和小数）。
+     * 同时逐飞 oled_show_float() 不接受0位小数，因此在菜单层统一保护。
+     */
+    if(int_digits < 1) int_digits = 1;
+    if(int_digits > 5) int_digits = 5;
+    if(frac_digits < 1) frac_digits = 1;
+    if(frac_digits > 6) frac_digits = 6;
+    if((uint8)(int_digits + frac_digits) > 6)
+        frac_digits = (uint8)(6 - int_digits);
 
     it.type = value_float;
     for(i=0;i<13 && name[i];i++)
             it.name[i] = name[i];
     it.name[i] = 0;
     it.dlt_float = dt;
+    it.float_int_digits = int_digits;
+    it.float_frac_digits = frac_digits;
     it.chf = changedCallBack;
     it.addr = v;
+    tg->itemlist[(int)tg->count++] = it;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+//  @brief      添加只读文字项，主要供动态Data页面显示STR/CURVE等状态
+//-------------------------------------------------------------------------------------------------------------------
+void add_text(struct page * tg, char * name, char * text)
+{
+    struct item it;
+    uint8 i;
+
+    it.type = value_text;
+    for(i=0;i<13 && name[i];i++)
+        it.name[i] = name[i];
+    it.name[i] = 0;
+    it.chf = 0;
+    it.addr = text;
     tg->itemlist[(int)tg->count++] = it;
 }
 
@@ -301,8 +342,18 @@ void MenuRender(char full_update)
                     if(!navigate[cntpage]->dymantic_page)
                     {
                         float temp_float = (*((float*)navigate[cntpage]->itemlist[i].addr));
-                        oled_show_float(14*6,i - navigate[cntpage]->rpos,temp_float,2, 4);
+                        // 逐飞 oled_show_float 要求小数位至少为1；从第78列开始，
+                        // 可完整容纳“-10000.0”这类8字符数值而不越过128列屏幕。
+                        oled_show_float(13*6,i - navigate[cntpage]->rpos,temp_float,
+                            navigate[cntpage]->itemlist[i].float_int_digits,
+                            navigate[cntpage]->itemlist[i].float_frac_digits);
                     }
+                    break;
+                }
+                case value_text:
+                {
+                    oled_show_string(14*6, i - navigate[cntpage]->rpos,
+                                     (char *)navigate[cntpage]->itemlist[i].addr);
                     break;
                 }
                 default: break;
@@ -342,7 +393,15 @@ void MenuRender(char full_update)
                     case value_float:
                     {
                         float tmpv = *((float*)navigate[cntpage]->itemlist[i].addr);
-                        oled_show_float(14*6,i - navigate[cntpage]->rpos,tmpv,3, 3);
+                        oled_show_float(13*6,i - navigate[cntpage]->rpos,tmpv,
+                            navigate[cntpage]->itemlist[i].float_int_digits,
+                            navigate[cntpage]->itemlist[i].float_frac_digits);
+                        break;
+                    }
+                    case value_text:
+                    {
+                        oled_show_string(14*6, i - navigate[cntpage]->rpos,
+                                         (char *)navigate[cntpage]->itemlist[i].addr);
                         break;
                     }
                     default: break;

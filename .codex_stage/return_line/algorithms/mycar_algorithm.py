@@ -1,0 +1,594 @@
+"""
+mycar_algorithm.py
+
+最长白列搜线法 —— 与 MCU 当前逻辑一致。
+  - 全局 Otsu 二值化 + 3x3 均值滤波
+  - 最长白列确定赛道底部范围
+  - 逐行用「白→黑跳变」找左右边界
+  - 四拐点检测 + 十字左右边界拟合补线
+  - 十字直行中线拟合
+  - 非十字帧边界截止归线
+  - 底部 near_rows 行平均偏差
+"""
+
+from __future__ import annotations
+
+from algorithm_interface import AlgorithmParams, LineFitResult
+from image_io import GrayImage
+
+
+class MyCarLineFitAlgorithm:
+    """纯软件实现版，与 MCU 当前摄像头及十字算法对齐。"""
+
+    name = "MyCar算法"
+    simulation_height = 70
+    return_line_jump = 20
+    return_line_min_valid = 3
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        pass
+
+    # ─── 3x3 均值滤波 ────────────────────────────────────────
+    @staticmethod
+    def _mean_filter(src: GrayImage, h: int, w: int) -> list[list[int]]:
+        out: list[list[int]] = [[0] * w for _ in range(h)]
+        for row in range(h):
+            for col in range(w):
+                if row == 0 or row == h - 1 or col == 0 or col == w - 1:
+                    out[row][col] = src[row][col]
+                else:
+                    s = (src[row - 1][col - 1] + src[row - 1][col] + src[row - 1][col + 1] +
+                         src[row][col - 1]     + src[row][col]     + src[row][col + 1] +
+                         src[row + 1][col - 1] + src[row + 1][col] + src[row + 1][col + 1])
+                    out[row][col] = s // 9
+        return out
+
+    # ─── 全局 Otsu ────────────────────────────────────────────
+    @staticmethod
+    def _otsu_threshold(gray: list[list[int]], h: int, w: int) -> int:
+        total = h * w
+        hist = [0] * 256
+        for row in gray:
+            for v in row:
+                hist[v] += 1
+
+        sum_all = sum(t * hist[t] for t in range(256))
+        w0 = 0
+        sum0 = 0
+        best_var = 0.0
+        threshold = 128
+
+        for t in range(256):
+            w0 += hist[t]
+            if w0 == 0:
+                continue
+            sum0 += t * hist[t]
+            w1 = total - w0
+            if w1 == 0:
+                break
+            m0 = sum0 / w0
+            m1 = (sum_all - sum0) / w1
+            var = w0 * w1 * (m0 - m1) * (m0 - m1)
+            if var > best_var:
+                best_var = var
+                threshold = t
+
+        return threshold
+
+    # ─── 最长白列搜线法 ─────────────────────────────────────────
+    @staticmethod
+    def _scan_edges(binary: list[list[int]], h: int, w: int, thresh: int):
+        """最长白列搜线法（与 MCU 逻辑一致）
+
+        第一步：每列从MCU row0向远处数连续白点
+        第二步：找左右最长白列（确定近车端赛道范围）
+        第三步：逐行用「白→黑跳变」在最长白列范围内找边界
+        """
+        mid = w // 2
+
+        # 第一步：MCU row0在近车端，必须从row0向row69连续计数。
+        col_white_count = [0] * w
+        for col in range(w):
+            cnt = 0
+            for row in range(h):
+                if binary[row][col] > thresh:
+                    cnt += 1
+                else:
+                    break
+            col_white_count[col] = cnt
+
+        # 第二步：左最长白列（左→右）、右最长白列（右→左）
+        left_max_count = 0
+        left_max_col = mid
+        for col in range(w):
+            if col_white_count[col] > left_max_count:
+                left_max_count = col_white_count[col]
+                left_max_col = col
+
+        right_max_count = 0
+        right_max_col = mid
+        for col in range(w - 1, -1, -1):
+            if col_white_count[col] > right_max_count:
+                right_max_count = col_white_count[col]
+                right_max_col = col
+
+        # 长度L表示从row0开始的连续白点数，有效搜线范围就是row < L。
+        # 遇黑后停止，不能扫描更远处再次出现的孤立白块。
+        left_valid_end = left_max_count
+        right_valid_end = right_max_count
+
+        # 第三步：逐行找左右边界
+        left_edge = [0] * h
+        right_edge = [0] * h
+        center_line = [0] * h
+        left_ok = [0] * h
+        right_ok = [0] * h
+        valid_count = 0
+
+        for row in range(h):
+            left = 0
+            right = w - 1
+            found_left = False
+            found_right = False
+            boundary_left = 0
+            boundary_right = 0
+
+            # 左侧只在左最长白列连续覆盖范围内搜线。
+            if row < left_valid_end:
+                for col in range(left_max_col, 0, -1):
+                    if binary[row][col] > thresh and binary[row][col - 1] <= thresh:
+                        left = col
+                        found_left = True
+                        boundary_left = 1
+                        break
+            if not found_left:
+                # 没有真实跳变时以屏幕左侧兜底，但边界标志仍保持丢线。
+                left = 0
+                found_left = True
+
+            # 右侧独立使用右最长白列范围。
+            if row < right_valid_end:
+                for col in range(right_max_col, w - 1):
+                    if binary[row][col] > thresh and binary[row][col + 1] <= thresh:
+                        right = col
+                        found_right = True
+                        boundary_right = 1
+                        break
+            if not found_right:
+                # 没有真实跳变时以屏幕右侧兜底，但边界标志仍保持丢线。
+                right = w - 1
+                found_right = True
+
+            if found_left and found_right and right > left:
+                left_edge[row] = left
+                right_edge[row] = right
+                center_line[row] = (left + right) // 2
+            elif row > 0:
+                left_edge[row] = left_edge[row - 1]
+                right_edge[row] = right_edge[row - 1]
+                center_line[row] = center_line[row - 1]
+            else:
+                left_edge[row] = mid
+                right_edge[row] = mid
+                center_line[row] = mid
+
+            left_ok[row] = boundary_left
+            right_ok[row] = boundary_right
+            if boundary_left and boundary_right:
+                valid_count += 1
+
+        return (left_edge, right_edge, center_line, left_ok, right_ok,
+                valid_count, left_max_col, right_max_col,
+                left_max_count, right_max_count)
+
+    # ─── 普通弯道归线 ──────────────────────────────────────────
+    @classmethod
+    def _return_edge_after_cutoff(
+        cls,
+        edge: list[int],
+        valid: list[int],
+        default_value: int,
+        h: int,
+    ) -> list[bool]:
+        """检测真实边界跳到默认值的截止点，并用截止值延伸后续默认段。"""
+        returned = [False] * h
+        continuous_valid = 0
+
+        for row in range(h):
+            if valid[row]:
+                continuous_valid += 1
+                continue
+
+            is_cutoff = (
+                row > 0
+                and continuous_valid >= cls.return_line_min_valid
+                and edge[row] == default_value
+                and abs(edge[row] - edge[row - 1]) >= cls.return_line_jump
+            )
+            if is_cutoff:
+                # 只处理截止行之后持续为默认值的区域，避免填补中间噪声缺口。
+                remains_default = all(
+                    not valid[next_row] and edge[next_row] == default_value
+                    for next_row in range(row, h)
+                )
+                if remains_default:
+                    cutoff_value = edge[row - 1]
+                    for next_row in range(row, h):
+                        edge[next_row] = cutoff_value
+                        returned[next_row] = True
+                    break
+
+            continuous_valid = 0
+
+        return returned
+
+    # ─── 十字路口：四拐点检测与补线 ──────────────────────────────
+    @staticmethod
+    def _find_left_down(edge: list[int], valid: list[int], h: int, w: int) -> int:
+        if h < 4 or not valid[0] or not valid[1] or not valid[3]:
+            return -1
+        for i in range(1, h - 2):
+            if (abs(edge[i] - edge[i - 1]) < 5
+                    and abs(edge[i + 1] - edge[i]) < 5
+                    and edge[i + 2] - edge[i + 1] > 3
+                    and valid[i + 1]
+                    and edge[i + 1] < w - 8
+                    and i + 1 < 50):  # 搜索范围：row0~49
+                return i + 1
+        return -1
+
+    @staticmethod
+    def _find_right_down(edge: list[int], valid: list[int], h: int) -> int:
+        if h < 4 or not valid[0] or not valid[1] or not valid[3]:
+            return -1
+        for i in range(1, h - 2):
+            if (abs(edge[i] - edge[i - 1]) < 5
+                    and abs(edge[i + 1] - edge[i]) < 5
+                    and edge[i + 2] - edge[i + 1] < -3
+                    and valid[i + 1]
+                    and edge[i + 1] > 2
+                    and i + 1 < 50):  # 搜索范围：row0~49
+                return i + 1
+        return -1
+
+    @staticmethod
+    def _find_left_up(
+        edge: list[int], valid: list[int], h: int, w: int, down_y: int
+    ) -> int:
+        for i in range(1, h - 2):
+            if (edge[i] - edge[i - 1] < -3
+                    and abs(edge[i + 1] - edge[i]) < 4
+                    and abs(edge[i + 2] - edge[i + 1]) < 4
+                    and valid[i]
+                    and edge[i] < w - 7
+                    and (down_y < 0 or i > down_y)):
+                return i
+        return -1
+
+    @staticmethod
+    def _find_right_up(
+        edge: list[int], valid: list[int], h: int, down_y: int
+    ) -> int:
+        for i in range(1, h - 2):
+            if (edge[i] - edge[i - 1] > 3
+                    and abs(edge[i + 1] - edge[i]) < 4
+                    and abs(edge[i + 2] - edge[i + 1]) < 4
+                    and valid[i]
+                    and edge[i] > 2
+                    and (down_y < 0 or i > down_y)):
+                return i
+        return -1
+
+    @classmethod
+    def _find_cross_turn_points(
+        cls,
+        left: list[int],
+        right: list[int],
+        left_valid: list[int],
+        right_valid: list[int],
+        h: int,
+        w: int,
+    ) -> tuple[int, int, int, int, str, str, str, str]:
+        """返回四个差分拐点；未被差分找到的点保持 -1。"""
+        left_down = cls._find_left_down(left, left_valid, h, w)
+        right_down = cls._find_right_down(right, right_valid, h)
+        left_up = cls._find_left_up(left, left_valid, h, w, left_down)
+        right_up = cls._find_right_up(right, right_valid, h, right_down)
+
+        ld_src = "diff" if left_down >= 0 else "none"
+        lu_src = "diff" if left_up >= 0 else "none"
+        rd_src = "diff" if right_down >= 0 else "none"
+        ru_src = "diff" if right_up >= 0 else "none"
+        return left_down, left_up, right_down, right_up, ld_src, lu_src, rd_src, ru_src
+
+    @staticmethod
+    def _fit_four_points(
+        edge: list[int], y1: int, y2: int, y3: int, y4: int
+    ) -> tuple[float, float]:
+        """四点最小二乘拟合 x=B*y+A，与 MCU advanced_regression() 一致。"""
+        ys = (y1, y2, y3, y4)
+        xs = (edge[y1], edge[y2], edge[y3], edge[y4])
+        sy = float(sum(ys))
+        sx = float(sum(xs))
+        syy = float(sum(y * y for y in ys))
+        syx = float(sum(y * x for y, x in zip(ys, xs)))
+        denominator = 4.0 * syy - sy * sy
+        if denominator <= 0.01:
+            return 0.0, 0.0
+        b = (4.0 * syx - sy * sx) / denominator
+        a = (sx - b * sy) / 4.0
+        return b, a
+
+    @staticmethod
+    def _repair_edge(
+        edge: list[int], start: int, end: int, b: float, a: float,
+        w: int, is_left: bool,
+    ) -> list[bool]:
+        repaired = [False] * len(edge)
+        for row in range(start, end):
+            value = int(b * row + a)
+            if value < 0 or value >= w:
+                value = w - 1 if is_left else 0
+            edge[row] = value
+            repaired[row] = True
+        return repaired
+
+    @staticmethod
+    def _repair_center_by_fit(
+        center: list[int],
+        left: list[int],
+        right: list[int],
+        left_valid: list[int],
+        right_valid: list[int],
+        start: int,
+        end: int,
+        h: int,
+        w: int,
+    ) -> bool:
+        """用十字近端真实左右边界中点拟合，并向四拐点之间延伸。"""
+        samples: list[tuple[float, float]] = []
+        # MCU row0=近车；只取十字入口start之前的真实中点，保证近端连续。
+        for row in range(0, start):
+            if (left_valid[row] and right_valid[row]
+                    and right[row] - left[row] < w * 3 // 4):
+                samples.append((float(row), (left[row] + right[row]) * 0.5))
+        if len(samples) < 6:
+            return False
+
+        sy = sum(y for y, _ in samples)
+        sx = sum(x for _, x in samples)
+        syy = sum(y * y for y, _ in samples)
+        syx = sum(y * x for y, x in samples)
+        denominator = len(samples) * syy - sy * sy
+        if denominator < 0.01:
+            return False
+
+        b = (len(samples) * syx - sy * sx) / denominator
+        a = (sx - b * sy) / len(samples)
+        for row in range(start, end):
+            center[row] = max(0, min(w - 1, int(b * row + a)))
+        return True
+
+    @classmethod
+    def _repair_cross(
+        cls,
+        left: list[int],
+        right: list[int],
+        center: list[int],
+        left_valid: list[int],
+        right_valid: list[int],
+        corners: tuple[int, int, int, int],
+        corner_sources: tuple[str, str, str, str],
+        h: int,
+        w: int,
+    ) -> tuple[bool, list[bool], list[bool], list[bool]]:
+        left_down, left_up, right_down, right_up = corners
+        repaired_left = [False] * h
+        repaired_right = [False] * h
+        repaired_center = [False] * h
+
+        longest_lost = 0
+        current_lost = 0
+        for row in range(h):
+            if not left_valid[row] and not right_valid[row]:
+                current_lost += 1
+                longest_lost = max(longest_lost, current_lost)
+            else:
+                current_lost = 0
+
+        trigger = (
+            longest_lost >= 4
+            and all(source == "diff" for source in corner_sources)
+            and min(corners) >= 0
+            and left_down < left_up
+            and right_down < right_up
+            and abs(left_up - right_up) <= 16
+            and abs(left_down - right_down) <= 16
+        )
+        if not trigger:
+            return False, repaired_left, repaired_right, repaired_center
+
+        left_done = left_down >= 2 and left_up <= h - 3 and left_down < left_up
+        right_done = right_down >= 2 and right_up <= h - 3 and right_down < right_up
+
+        if left_done:
+            b, a = cls._fit_four_points(
+                left, left_down - 2, left_down, left_up, left_up + 2)
+            repaired_left = cls._repair_edge(
+                left, left_down, left_up, b, a, w, True)
+        if right_done:
+            b, a = cls._fit_four_points(
+                right, right_down - 2, right_down, right_up, right_up + 2)
+            repaired_right = cls._repair_edge(
+                right, right_down, right_up, b, a, w, False)
+
+        if left_done and right_done:
+            start = min(left_down, right_down)
+            end = max(left_up, right_up)
+            if not cls._repair_center_by_fit(
+                    center, left, right, left_valid, right_valid,
+                    start, end, h, w):
+                for row in range(start, end):
+                    center[row] = (left[row] + right[row]) // 2
+            for row in range(start, end):
+                repaired_center[row] = True
+        elif left_done:
+            for row in range(left_down, left_up):
+                center[row] = (left[row] + right[row]) // 2
+                repaired_center[row] = True
+        elif right_done:
+            for row in range(right_down, right_up):
+                center[row] = (left[row] + right[row]) // 2
+                repaired_center[row] = True
+
+        active = left_done or right_done
+        return active, repaired_left, repaired_right, repaired_center
+
+    # ─── 主处理入口 ───────────────────────────────────────────
+    def process(self, gray: GrayImage, params: AlgorithmParams) -> LineFitResult:
+        display_h = len(gray)
+        w = len(gray[0]) if display_h else 0
+        h = min(self.simulation_height, display_h)
+        display_top = display_h - h
+
+        # MyCar加载入口已经将图片旋转180°；输入、算法和UI都是MCU数组方向。
+        mcu_gray = gray[display_top:]
+
+        # 1. 均值滤波
+        filtered = self._mean_filter(mcu_gray, h, w)
+
+        # 2. Otsu 阈值
+        threshold = self._otsu_threshold(filtered, h, w)
+
+        # 3. 左右寻线
+        (array_left, array_right, mcu_center, array_left_ok, array_right_ok,
+         valid_count, array_left_max_col, array_right_max_col,
+         array_left_max_count, array_right_max_count) = \
+            self._scan_edges(filtered, h, w, threshold)
+
+        # 摄像头物理旋转180°后，数组左右与小车实际左右相反：
+        # 数组高列坐标侧是小车左侧，低列坐标侧是小车右侧。
+        mcu_left = array_right
+        mcu_right = array_left
+        mcu_left_ok = array_right_ok
+        mcu_right_ok = array_left_ok
+        left_max_col = array_right_max_col
+        right_max_col = array_left_max_col
+        left_max_count = array_right_max_count
+        right_max_count = array_left_max_count
+
+        # 4. 十字检测和补线。
+        # 此处所有数组均为 MCU 原生坐标：row0=近车，col0=摄像头数组左侧。
+        corners = self._find_cross_turn_points(
+            mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, h, w)
+        ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = corners
+        corner_vals = (ld, lu, rd, ru)
+
+        # 拐点的横坐标取补线前的真实边界，避免拟合后圆圈位置被覆盖。
+        turn_points: list[tuple[int, int, str, str]] = []
+        # UI直接显示MCU数组，拐点坐标和名称都不需要转换。
+        corner_specs = (
+            (ld, mcu_left, "左下", ld_src),
+            (lu, mcu_left, "左上", lu_src),
+            (rd, mcu_right, "右下", rd_src),
+            (ru, mcu_right, "右上", ru_src),
+        )
+        for mcu_row, edge, label, src in corner_specs:
+            if 0 <= mcu_row < h:
+                turn_points.append((
+                    edge[mcu_row],
+                    display_top + mcu_row,
+                    label,
+                    src,
+                ))
+
+        (cross_active, repaired_left_mcu, repaired_right_mcu,
+         repaired_center_mcu) = self._repair_cross(
+            mcu_left, mcu_right, mcu_center,
+            mcu_left_ok, mcu_right_ok, corner_vals,
+            (ld_src, lu_src, rd_src, ru_src), h, w)
+
+        # 5. 普通弯道归线：十字帧保持十字补线结果，不执行普通归线。
+        returned_left_mcu = [False] * h
+        returned_right_mcu = [False] * h
+        if not cross_active:
+            returned_left_mcu = self._return_edge_after_cutoff(
+                mcu_left, mcu_left_ok, w - 1, h)
+            returned_right_mcu = self._return_edge_after_cutoff(
+                mcu_right, mcu_right_ok, 0, h)
+
+            # 左右边界独立归线；任意一侧改变后重新计算该行中线。
+            for row in range(h):
+                if returned_left_mcu[row] or returned_right_mcu[row]:
+                    mcu_center[row] = (mcu_left[row] + mcu_right[row]) // 2
+
+        # 结果直接按MCU数组顺序交给UI，不做翻转或左右交换。
+        local_left = mcu_left
+        local_right = mcu_right
+        local_center = mcu_center
+        local_repaired_left = repaired_left_mcu
+        local_repaired_right = repaired_right_mcu
+        local_repaired_center = repaired_center_mcu
+
+        # 6. 丢线判断
+        line_valid = valid_count >= h // 4
+
+        # 7. 偏差计算（底部 near_rows 行）
+        near_rows = params.near_rows if hasattr(params, 'near_rows') else 40
+        near_rows = max(1, min(h, near_rows))
+        if line_valid:
+            # MCU row0 是近车端，因此近处区域是数组开头 near_rows 行。
+            avg_center = sum(mcu_center[:near_rows]) // near_rows
+            deviation = w // 2 - avg_center
+        else:
+            deviation = 0
+
+        # g_center_line每一行都有值，直接显示完整MCU中线数组。
+        local_center_visible_start = 0
+
+        # 结果保持MCU坐标；正常情况下MyCar画布就是70行。
+        left_edge = [0] * display_top + local_left
+        right_edge = [max(0, w - 1)] * display_top + local_right
+        center_line = [w // 2] * display_top + local_center
+        repaired_left = [False] * display_top + local_repaired_left
+        repaired_right = [False] * display_top + local_repaired_right
+        repaired_center = [False] * display_top + local_repaired_center
+        center_visible_start = display_top + local_center_visible_start
+
+        return LineFitResult(
+            width=w,
+            height=display_h,
+            left_edge=left_edge,
+            right_edge=right_edge,
+            center_line=center_line,
+            deviation=deviation,
+            line_valid=line_valid,
+            thresholds=[threshold],
+            valid_rows=valid_count,
+            center_visible_start=center_visible_start,
+            left_edge_visible=(
+                [False] * display_top
+                + [
+                    row < left_max_count or returned_left_mcu[row]
+                    for row in range(h)
+                ]
+            ),
+            right_edge_visible=(
+                [False] * display_top
+                + [
+                    row < right_max_count or returned_right_mcu[row]
+                    for row in range(h)
+                ]
+            ),
+            scene_name="crossroad" if cross_active else "normal",
+            cross_repaired_left=repaired_left,
+            cross_repaired_right=repaired_right,
+            cross_repaired_center=repaired_center,
+            cross_active=cross_active,
+            longest_white_left_col=left_max_col,
+            longest_white_right_col=right_max_col,
+            cross_turn_points=turn_points,
+        )

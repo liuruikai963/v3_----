@@ -21,9 +21,11 @@
 #define MC_IMAGE_H           (MT9V03X_H)
 
 // ─────────── 人工调节参数（修改后需重新编译） ───────────
-#define MC_MOTOR_LIMIT        (5500)  // 电机最终输出上限（10000=100%占空比）
+#define MC_MOTOR_LIMIT       (6500)  // 电机最终输出上限（10000=100%占空比）
 #define MC_OUT_TRACK_ROWS     (3)     // 出线检测使用的近车行数
-#define MC_GYRO_LPF_ALPHA     (0.3f)  // 陀螺仪一阶低通滤波系数（越小越平滑）
+#define MC_GYRO_LPF_ALPHA     (0.5f)  // 陀螺仪低通：新值0.5 + 旧值0.5
+#define MC_ROAD_MIN_FIT_POINTS (5)    // 最小二乘拟合至少需要5个中线点
+#define MC_ROAD_CONFIRM_FRAMES (3)    // 连续3帧满足才切换直道/弯道
 
 // 工作模式统一由 MotionControl_SetMode() 切换。
 typedef enum
@@ -34,6 +36,12 @@ typedef enum
     MC_MODE_MOTOR_TEST,      // 电机测试独占 PWM
     MC_MODE_MONITOR          // Data 页：计算控制量但不驱动电机
 } MotionControlMode;
+
+typedef enum
+{
+    MC_ROAD_STRAIGHT = 0,
+    MC_ROAD_CURVE
+} MotionRoadType;
 
 // OLED 和调试模块一次取得完整状态，避免大量零散 Getter。
 typedef struct
@@ -47,6 +55,9 @@ typedef struct
     float yaw;
     float gyro_z;
     float pd_output;
+    float gyro_output;
+    float slope;
+    MotionRoadType road_type;
 
     int16 motor_left;
     int16 motor_right;
@@ -54,7 +65,7 @@ typedef struct
     uint8 line_valid;
     uint8 near_avg;
     uint8 auto_run_locked;
-    int16 outer_wheel;       // 0=直行/停止, 1=左轮外轮(右转), 2=右轮外轮(左转)
+    uint8 cross_active;         // 十字补线激活标志
 } MotionControlStatus;
 
 // Scene_optimization_algorithm 当前仍直接使用以下边界结果。

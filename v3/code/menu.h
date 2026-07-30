@@ -24,11 +24,14 @@ struct item                                     //菜单选项
         value_float,
         value_int32,
         value_uint8,
+        value_text,
         title
     }type;
 
     int32 dlt;                          //每次改动的差值 用于value
     float dlt_float;
+    uint8 float_int_digits;             // float显示的整数位数
+    uint8 float_frac_digits;            // float显示的小数位数
     void *addr;                             //储存在oled上的值 子页为地址 函数为地址
     void (*chf);                              //函数指针
 
@@ -82,6 +85,10 @@ void add_subpage(struct page * tg, char * name, struct page * v);
 void add_value(struct page * tg, char * name, int16 * v, int16 dt, void (*changedCallBack)());
 void add_value_uint8(struct page * tg, char * name, uint8 * v, uint8 dt, void (*changedCallBack)());
 void add_value_float(struct page * tg, char * name, float * v, float dt, void (*changedCallBack)());
+void add_value_float_format(struct page * tg, char * name, float * v, float dt,
+                            uint8 int_digits, uint8 frac_digits,
+                            void (*changedCallBack)());
+void add_text(struct page * tg, char * name, char * text);
 void add_switc(struct page * tg, char * name, int16 * v, void (*operate)());
 void add_func(struct page * tg, char * name, void (*v)());
 void add_value_int32(struct page * tg, char * name, int32 * v, int32 dt, void (*changedCallBack)());

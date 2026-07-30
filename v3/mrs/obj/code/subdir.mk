@@ -8,7 +8,6 @@ C_SRCS += \
 D:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/Scene_optimization_algorithm.c \
-D:/MRS/project/summer/v3_修改引脚/v3/code/ano.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/config.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/flash.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/imu_calculate.c \
@@ -22,7 +21,6 @@ OBJS += \
 ./code/General_algorithm.o \
 ./code/Motion\ Control.o \
 ./code/Scene_optimization_algorithm.o \
-./code/ano.o \
 ./code/config.o \
 ./code/flash.o \
 ./code/imu_calculate.o \
@@ -36,7 +34,6 @@ C_DEPS += \
 ./code/General_algorithm.d \
 ./code/Motion\ Control.d \
 ./code/Scene_optimization_algorithm.d \
-./code/ano.d \
 ./code/config.d \
 ./code/flash.d \
 ./code/imu_calculate.d \
@@ -55,9 +52,6 @@ code/Motion\ Control.o: D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Contro
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"code/Motion Control.d" -MT"code/Motion\ Control.d" -c -o "$@" "$<"
 	@	@
 code/Scene_optimization_algorithm.o: D:/MRS/project/summer/v3_修改引脚/v3/code/Scene_optimization_algorithm.c
-	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
-	@	@
-code/ano.o: D:/MRS/project/summer/v3_修改引脚/v3/code/ano.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/config.o: D:/MRS/project/summer/v3_修改引脚/v3/code/config.c

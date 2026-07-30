@@ -4,7 +4,7 @@
  * 场景优化算法模块
  *   - 十字路口拐点检测
  *   - 最小二乘拟合 + 补线
- *   - 其他场景优化（待扩展）
+ *   - 非十字帧普通弯道归线
  */
 
 #ifndef SCENE_OPTIMIZATION_ALGORITHM_H
@@ -14,20 +14,45 @@
 
 // ==================== 公开接口 ====================
 
-/**
- * 十字路口检测与补线
- * 调用时机：每帧 mc_image_process() 寻线完成后调用
- *   Scene_FindCrossTurnPoint();   // 第一步：检测四个拐点
- *   Scene_CrossLineRepair();      // 第二步：判断条件，拟合补线
- */
+/** 差分法检测左下拐点（近处，左边界向右突变，赛道变窄）
+ *  @return 拐点 y 坐标，未找到返回 -1 */
+int16 FindLeftDownCorner(const int16 *left_edge,
+                                const uint8 *boundary_left,
+                                int16 valid_start, int16 height, int16 width);
 
-/** 第一步：拐点检测 —— 用差分法找到左/右边界上的四个突变拐点 */
-void Scene_FindCrossTurnPoint(void);
+/** 差分法检测右下拐点（近处，右边界向左突变，赛道变窄）
+ *  @return 拐点 y 坐标，未找到返回 -1 */
+int16 FindRightDownCorner(const int16 *right_edge,
+                                 const uint8 *boundary_right,
+                                 int16 valid_start, int16 height, int16 width);
 
-/** 第二步：十字补线触发与最小二乘拟合 */
-void Scene_CrossLineRepair(void);
+/** 差分法检测左上拐点（远处，左边界向左突变，赛道变宽）
+ *  @param down_y 已找到的下拐点 y，未找到时传 -1 跳过上下约束
+ *  @return 拐点 y 坐标，未找到返回 -1 */
+int16 FindLeftUpCorner(const int16 *left_edge,
+                              const uint8 *boundary_left,
+                              int16 valid_start, int16 height, int16 width,
+                              int16 down_y);
+
+/** 差分法检测右上拐点（远处，右边界向右突变，赛道变宽）
+ *  @param down_y 已找到的下拐点 y，未找到时传 -1 跳过上下约束
+ *  @return 拐点 y 坐标，未找到返回 -1 */
+int16 FindRightUpCorner(const int16 *right_edge,
+                               const uint8 *boundary_right,
+                               int16 valid_start, int16 height, int16 width,
+                               int16 down_y);
+
+/** 十字路口拐点检测（调用上面4个差分检测函数） */
+void FindCrossTurnPoint(void);
+
+/** 十字补线触发与最小二乘拟合
+ *  @return 1=本帧已执行十字补线，0=未执行 */
+uint8 CrossLineRepair(void);
+
+/** 非十字帧普通弯道归线：左右独立延伸截止边界并更新中线 */
+void BoundaryReturnLineRepair(void);
 
 /** 设置弯道模式标志（guai=1 时禁止十字补线） */
-void Scene_SetCurveMode(uint8 is_curve);
+void SetCurveMode(uint8 is_curve);
 
 #endif // SCENE_OPTIMIZATION_ALGORITHM_H
