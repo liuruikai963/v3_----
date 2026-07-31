@@ -20,6 +20,9 @@ extern struct page curve_tune_page;
 extern struct page data_page;
 extern struct page test_page;
 extern struct page auto_run_page;
+extern struct page sd_card_page;
+extern struct page sd_stable_page;
+extern struct page sd_fast_page;
 extern int16 g_auto_run_switch;
 
 extern int16 demo;

@@ -45,7 +45,8 @@ int16 FindRightUpCorner(const int16 *right_edge,
 /** 十字路口拐点检测（调用上面4个差分检测函数） */
 void FindCrossTurnPoint(void);
 
-/** 十字补线触发与最小二乘拟合
+/** 十字补线触发与最小二乘拟合：
+ *  四拐点优先；仅有左右上拐点或只有一侧下拐点时按侧选择拟合方式。
  *  @return 1=本帧已执行十字补线，0=未执行 */
 uint8 CrossLineRepair(void);
 

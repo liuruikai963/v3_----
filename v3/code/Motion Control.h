@@ -40,6 +40,7 @@ typedef enum
 typedef enum
 {
     MC_ROAD_STRAIGHT = 0,
+    MC_ROAD_SHORT_STRAIGHT,
     MC_ROAD_CURVE
 } MotionRoadType;
 

@@ -18,25 +18,308 @@
 #include <stdio.h>
 
 #define DEMO_SD_MAGIC       0x53444445u
+#define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
+#define SD_PROFILE_VERSION  0x0001u      // 新增/删除保存参数时必须手动递增
+#define SD_PROFILE_HEADER_SIZE 12u
+#define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
+#define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
 #define MOTOR_TEST_SPEED    1500
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
+
+typedef enum
+{
+    SD_PROFILE_STABLE = 0,
+    SD_PROFILE_FAST
+} SDProfileSlot;
+
+// 保存所有影响巡线结果的运行参数。即使某个参数暂时未在OLED显示，也一并保存，
+// 避免加载后出现“屏幕数值相同，但实际控制效果不同”。
+typedef struct
+{
+    int16 straight_cruise;
+    int16 curve_cruise;
+    int16 short_cruise;
+    int16 aim_row;
+    int16 steer_deadzone;
+    int16 auto_run_timeout;
+    int16 gyro_kd;
+    uint8 track_threshold;
+    uint8 reserved;
+    float dev_lpf_alpha;
+    float short_threshold;
+    float curve_threshold;
+    float straight_kp;
+    float straight_kd;
+    float straight_alpha;
+    float straight_max_out;
+    float short_kp;
+    float short_kd;
+    float short_alpha;
+    float short_max_out;
+    float curve_kp;
+    float curve_kd;
+    float curve_alpha;
+    float curve_max_out;
+} SDProfilePayload;
+
+_Static_assert(SD_PROFILE_HEADER_SIZE + sizeof(SDProfilePayload) <= SD_BLOCK_SIZE,
+               "SD profile record exceeds one sector");
 
 // ======================== 菜单页面定义 ========================
 struct page main_page    = {0};
 struct page speed_page   = {0};
 struct page drive_tune_page = {0};
 struct page straight_tune_page = {0};
+struct page short_tune_page = {0};
 struct page curve_tune_page = {0};
 struct page data_page    = {0};
 struct page test_page    = {0};
 struct page auto_run_page = {0};
+struct page sd_card_page = {0};
+struct page sd_stable_page = {0};
+struct page sd_fast_page = {0};
 
 // ======================== SD 卡保存变量 ========================
 int16 demo = 0;
 int16 g_auto_run_switch = 0;
 uint8 demo_sd_ready = 0;
 static uint8 demo_sd_buf[SD_BLOCK_SIZE];
+
+// ======================== SD 卡参数版本 ========================
+
+static uint32 sd_profile_crc32(const uint8 *data, uint16 length)
+{
+    uint32 crc = 0xFFFFFFFFu;
+    uint16 i;
+    uint8 bit;
+
+    for(i = 0; i < length; i++)
+    {
+        crc ^= data[i];
+        for(bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+    }
+    return ~crc;
+}
+
+static uint8 sd_profile_float_valid(float value, float min_value, float max_value)
+{
+    if(value != value) return 0;                                                // 拒绝 NaN
+    return (value >= min_value && value <= max_value) ? 1 : 0;
+}
+
+static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
+{
+    if(p == NULL) return 0;
+    if(p->straight_cruise < 0 || p->straight_cruise > 10000) return 0;
+    if(p->curve_cruise < 0 || p->curve_cruise > 10000) return 0;
+    if(p->short_cruise < 0 || p->short_cruise > 10000) return 0;
+    if(p->aim_row < 1 || p->aim_row > MC_IMAGE_H) return 0;
+    if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
+    if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
+    if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
+    if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
+    if(!sd_profile_float_valid(p->short_threshold, 0.0f, 5.0f)) return 0;
+    if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 5.0f)) return 0;
+
+    if(!sd_profile_float_valid(p->straight_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->straight_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->straight_alpha, 0.0f, 1.0f)
+       || !sd_profile_float_valid(p->straight_max_out, 0.0f, 10000.0f)) return 0;
+    if(!sd_profile_float_valid(p->short_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->short_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->short_alpha, 0.0f, 1.0f)
+       || !sd_profile_float_valid(p->short_max_out, 0.0f, 10000.0f)) return 0;
+    if(!sd_profile_float_valid(p->curve_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->curve_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->curve_alpha, 0.0f, 1.0f)
+       || !sd_profile_float_valid(p->curve_max_out, 0.0f, 10000.0f)) return 0;
+    return 1;
+}
+
+static void sd_profile_capture(SDProfilePayload *p)
+{
+    memset(p, 0, sizeof(*p));
+    p->straight_cruise = g_mc_straight_cruise_speed;
+    p->curve_cruise = g_mc_curve_cruise_speed;
+    p->short_cruise = g_mc_short_cruise_speed;
+    p->aim_row = g_mc_aim_row;
+    p->steer_deadzone = g_mc_steer_deadzone;
+    p->auto_run_timeout = g_mc_auto_run_timeout;
+    p->gyro_kd = g_mc_gyro_kd;
+    p->track_threshold = g_mc_track_threshold;
+    p->dev_lpf_alpha = g_mc_dev_lpf_alpha;
+    p->short_threshold = g_mc_short_threshold;
+    p->curve_threshold = g_mc_curve_threshold;
+    p->straight_kp = g_straight_pd.fKp;
+    p->straight_kd = g_straight_pd.fKd;
+    p->straight_alpha = g_straight_pd.alpha;
+    p->straight_max_out = g_straight_pd.fMax_Out;
+    p->short_kp = g_short_pd.fKp;
+    p->short_kd = g_short_pd.fKd;
+    p->short_alpha = g_short_pd.alpha;
+    p->short_max_out = g_short_pd.fMax_Out;
+    p->curve_kp = g_curve_pd.fKp;
+    p->curve_kd = g_curve_pd.fKd;
+    p->curve_alpha = g_curve_pd.alpha;
+    p->curve_max_out = g_curve_pd.fMax_Out;
+}
+
+static void sd_profile_apply(const SDProfilePayload *p)
+{
+    // 只有整条记录全部校验通过后才调用，保证失败时当前参数完全不变。
+    g_mc_straight_cruise_speed = p->straight_cruise;
+    g_mc_curve_cruise_speed = p->curve_cruise;
+    g_mc_short_cruise_speed = p->short_cruise;
+    g_mc_aim_row = p->aim_row;
+    g_mc_steer_deadzone = p->steer_deadzone;
+    g_mc_auto_run_timeout = p->auto_run_timeout;
+    g_mc_gyro_kd = p->gyro_kd;
+    g_mc_track_threshold = p->track_threshold;
+    g_mc_dev_lpf_alpha = p->dev_lpf_alpha;
+    g_mc_short_threshold = p->short_threshold;
+    g_mc_curve_threshold = p->curve_threshold;
+    g_straight_pd.fKp = p->straight_kp;
+    g_straight_pd.fKd = p->straight_kd;
+    g_straight_pd.alpha = p->straight_alpha;
+    g_straight_pd.fMax_Out = p->straight_max_out;
+    g_short_pd.fKp = p->short_kp;
+    g_short_pd.fKd = p->short_kd;
+    g_short_pd.alpha = p->short_alpha;
+    g_short_pd.fMax_Out = p->short_max_out;
+    g_curve_pd.fKp = p->curve_kp;
+    g_curve_pd.fKd = p->curve_kd;
+    g_curve_pd.alpha = p->curve_alpha;
+    g_curve_pd.fMax_Out = p->curve_max_out;
+    MotionControl_ApplyParams();                                                // 同步算法内部值和OLED变量
+}
+
+static uint8 sd_profile_get_sector(SDProfileSlot slot, uint32 *sector)
+{
+    uint32 count = sd_get_block_count();
+    uint32 offset = (slot == SD_PROFILE_STABLE)
+                  ? SD_PROFILE_STABLE_OFFSET : SD_PROFILE_FAST_OFFSET;
+
+    if(sector == NULL || count <= offset) return 0;
+    *sector = count - offset;
+    return 1;
+}
+
+static void sd_profile_encode(const SDProfilePayload *payload)
+{
+    uint32 magic = SD_PROFILE_MAGIC;
+    uint16 version = SD_PROFILE_VERSION;
+    uint16 payload_length = (uint16)sizeof(*payload);
+    uint32 crc = sd_profile_crc32((const uint8 *)payload, payload_length);
+
+    memset(demo_sd_buf, 0xFF, sizeof(demo_sd_buf));
+    memcpy(&demo_sd_buf[0], &magic, sizeof(magic));
+    memcpy(&demo_sd_buf[4], &version, sizeof(version));
+    memcpy(&demo_sd_buf[6], &payload_length, sizeof(payload_length));
+    memcpy(&demo_sd_buf[8], &crc, sizeof(crc));
+    memcpy(&demo_sd_buf[SD_PROFILE_HEADER_SIZE], payload, sizeof(*payload));
+}
+
+static uint8 sd_profile_decode(SDProfilePayload *payload)
+{
+    uint32 magic;
+    uint16 version;
+    uint16 payload_length;
+    uint32 stored_crc;
+    uint32 calculated_crc;
+
+    memcpy(&magic, &demo_sd_buf[0], sizeof(magic));
+    memcpy(&version, &demo_sd_buf[4], sizeof(version));
+    memcpy(&payload_length, &demo_sd_buf[6], sizeof(payload_length));
+    memcpy(&stored_crc, &demo_sd_buf[8], sizeof(stored_crc));
+
+    // 新增参数后版本或长度不一致，旧记录直接读取失败。
+    if(magic != SD_PROFILE_MAGIC
+       || version != SD_PROFILE_VERSION
+       || payload_length != sizeof(*payload)
+       || SD_PROFILE_HEADER_SIZE + payload_length > SD_BLOCK_SIZE) return 0;
+
+    memcpy(payload, &demo_sd_buf[SD_PROFILE_HEADER_SIZE], sizeof(*payload));
+    calculated_crc = sd_profile_crc32((const uint8 *)payload, payload_length);
+    if(stored_crc != calculated_crc) return 0;
+    return sd_profile_payload_valid(payload);
+}
+
+static uint8 sd_profile_save(SDProfileSlot slot)
+{
+    uint32 sector;
+    SDProfilePayload source;
+    SDProfilePayload verify;
+
+    if(!sd_profile_get_sector(slot, &sector)) return 0;
+    sd_profile_capture(&source);
+    if(!sd_profile_payload_valid(&source)) return 0;
+
+    sd_profile_encode(&source);
+    IWDG_ReloadCounter();
+    if(sd_write_sector(demo_sd_buf, sector, 1) != 0) return 0;
+
+    // 保存后立即回读，并重新检查标识、版本、长度、CRC和具体参数。
+    memset(demo_sd_buf, 0, sizeof(demo_sd_buf));
+    IWDG_ReloadCounter();
+    if(sd_read_sector(demo_sd_buf, sector, 1) != 0) return 0;
+    if(!sd_profile_decode(&verify)) return 0;
+    return (memcmp(&source, &verify, sizeof(source)) == 0) ? 1 : 0;
+}
+
+static uint8 sd_profile_load(SDProfileSlot slot)
+{
+    uint32 sector;
+    SDProfilePayload loaded;
+
+    if(!sd_profile_get_sector(slot, &sector)) return 0;
+    IWDG_ReloadCounter();
+    if(sd_read_sector(demo_sd_buf, sector, 1) != 0) return 0;
+    if(!sd_profile_decode(&loaded)) return 0;
+    sd_profile_apply(&loaded);
+    return 1;
+}
+
+static void sd_profile_show_result(const char *profile, const char *operation, uint8 success)
+{
+    uint8 wait_count;
+
+    oled_clear();
+    oled_show_string(0, 0, "SD Card");
+    oled_show_string(0, 2, (char *)profile);
+    oled_show_string(48, 2, (char *)operation);
+    oled_show_string(0, 4, success ? "SUCCESS" : "FAILED");
+
+    // 看门狗实际超时约 0.8 秒，结果页停留期间必须分段喂狗，避免被误判为程序卡死并复位。
+    for(wait_count = 0; wait_count < 25; wait_count++)
+    {
+        IWDG_ReloadCounter();
+        system_delay_ms(100);
+    }
+
+    MenuRender(1);
+}
+
+static void sd_stable_load(void)
+{
+    sd_profile_show_result("Stable", "Load", sd_profile_load(SD_PROFILE_STABLE));
+}
+
+static void sd_stable_save(void)
+{
+    sd_profile_show_result("Stable", "Save", sd_profile_save(SD_PROFILE_STABLE));
+}
+
+static void sd_fast_load(void)
+{
+    sd_profile_show_result("Fast", "Load", sd_profile_load(SD_PROFILE_FAST));
+}
+
+static void sd_fast_save(void)
+{
+    sd_profile_show_result("Fast", "Save", sd_profile_save(SD_PROFILE_FAST));
+}
 
 // ======================== 数据页显示变量 ========================
 int16 disp_dev  = 0;
@@ -60,9 +343,12 @@ void data_page_update(void)
     disp_slope = status.slope;
     if (status.cross_active)
         strcpy(disp_road, "CROSS ");
+    else if (status.road_type == MC_ROAD_CURVE)
+        strcpy(disp_road, "CURVE ");
+    else if (status.road_type == MC_ROAD_SHORT_STRAIGHT)
+        strcpy(disp_road, "SHORT ");
     else
-        strcpy(disp_road,
-               status.road_type == MC_ROAD_CURVE ? "CURVE " : "STR   ");
+        strcpy(disp_road, "STR   ");
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     disp_motor_left = status.motor_left;
     disp_motor_right = status.motor_right;
@@ -282,6 +568,15 @@ void menu_demo_init(void)
     add_func(&main_page,  " Motor Test",     motor_test_page);
     add_func(&main_page,  " Track Test",     track_test_page);
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
+    add_subpage(&main_page, " SD Card",      &sd_card_page);
+
+    // ---- SD参数版本：稳定/快速各自可读取或覆盖保存 ----
+    add_subpage(&sd_card_page, " Stable", &sd_stable_page);
+    add_subpage(&sd_card_page, " Fast", &sd_fast_page);
+    add_func(&sd_stable_page, " Load", sd_stable_load);
+    add_func(&sd_stable_page, " Save", sd_stable_save);
+    add_func(&sd_fast_page, " Load", sd_fast_load);
+    add_func(&sd_fast_page, " Save", sd_fast_save);
 
     // ---- 速度与寻线参数页（共6项，不产生滚动） ----
     add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);
@@ -292,8 +587,9 @@ void menu_demo_init(void)
                            0.05f, 1, 2, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
-    // ---- 驱动调参总页（共5项，不产生滚动） ----
+    // ---- 驱动调参总页（共6项，不产生滚动） ----
     add_subpage(&drive_tune_page, " Straight", &straight_tune_page);
+    add_subpage(&drive_tune_page, " Short", &short_tune_page);
     add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
     add_value_float_format(&drive_tune_page, "CurveTH",
                            &g_mc_curve_threshold,
@@ -316,6 +612,22 @@ void menu_demo_init(void)
                            0.05f, 1, 2, motion_params_changed);
     add_value_float_format(&straight_tune_page, "MaxOut",
                            &g_straight_pd.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
+
+    // ---- 短直道参数页：Cruise + 完整PD（共5项，暂同直道） ----
+    add_value(&short_tune_page, "Cruise",
+              &g_mc_short_cruise_speed, 100, motion_params_changed);
+    add_value_float_format(&short_tune_page, "Kp",
+                           &g_short_pd.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&short_tune_page, "Kd",
+                           &g_short_pd.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&short_tune_page, "Alpha",
+                           &g_short_pd.alpha,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value_float_format(&short_tune_page, "MaxOut",
+                           &g_short_pd.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
 
     // ---- 弯道参数页：Cruise + 完整PD（共5项） ----

@@ -83,9 +83,9 @@ int main (void)
     MotionControl_ApplyParams();
 
     // 定时器中断：TIM2 用于控制节拍（当前 5ms）
-    pit_ms_init(TIM2_PIT,6);
+    pit_ms_init(TIM2_PIT,5);
 
-    // 独立看门狗初始化：超时约 4 秒，避免 SD 卡写入时误复位
+    // 独立看门狗初始化：超时约 0.8 秒；长耗时操作必须在内部定期喂狗
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);    // 允许修改 IWDG 寄存器
     IWDG_SetPrescaler(IWDG_Prescaler_64);            // 预分频 64（计数器时钟 = 40kHz / 64 = 625Hz）
     IWDG_SetReload(499);                              // 计数值 (499+1) / 625 = 0.8s

@@ -6,7 +6,7 @@
  * 三步式架构：
  *   1. 四个独立拐点检测函数（公开，纯输入→输出）
  *   2. FindCrossTurnPoint() 调度四个差分检测
- *   3. CrossLineRepair() 触发判定 + 最小二乘补线
+ *   3. CrossLineRepair() 四拐点优先，缺少下拐点时按侧降级拟合补线
  *
  * 拐点定义（row[0]=近车, row[69]=远）：
  *   lefty[0]  = 左下拐点y（近处，左边界向右突变，小y）
@@ -22,7 +22,9 @@
 // ==================== 可调判定阈值 ====================
 
 #define SC_CROSS_MIN_LOST_ROWS       4   // 十字：任意一侧边界连续丢失的最少行数
-#define SC_CROSS_PAIR_ROW_DIFF      55   // 十字：左右同类拐点允许的最大行差
+#define SC_CROSS_PAIR_ROW_DIFF      30   // 十字：左右同类拐点允许的最大行差
+#define SC_UPPER_FIT_POINTS          8   // 仅有上拐点的一侧：向远处取8个真实边界点
+#define SC_UPPER_STOP_VALID_ROWS     3   // 向近处补线时，遇到连续3行真实边界后停止
 #define SC_RETURN_LINE_MIN_VALID     3   // 归线：截止前至少连续找到3行真实边界
 #define SC_RETURN_LINE_JUMP         20   // 归线：真实边界跳到默认值的最小突变量
 
@@ -295,6 +297,107 @@ static void advanced_regression(int type, int16 y1, int16 y2, int16 y3, int16 y4
 }
 
 /*
+ * regression_continuous_points —— 连续N点最小二乘拟合 x = B*y + A
+ *
+ * 仅有某侧上拐点时，从上拐点向远处取连续真实边界点进行拟合。
+ * 成功时通过 b、a 返回拟合参数；分母退化时返回0。
+ */
+static uint8 regression_continuous_points(int type, int16 start, int16 count,
+                                          float *b, float *a)
+{
+    int16 i;
+    float sy = 0.0f, sx = 0.0f, syy = 0.0f, syx = 0.0f;
+    float d;
+
+    if (b == 0 || a == 0 || count < 2
+     || start < 0 || start + count > MC_IMAGE_H)
+        return 0;
+
+    for (i = start; i < start + count; i++) {
+        float y = (float)i;
+        float x = type == 1
+                ? (float)g_left_edge[i]
+                : (float)g_right_edge[i];
+        sy += y;
+        sx += x;
+        syy += y * y;
+        syx += y * x;
+    }
+
+    d = (float)count * syy - sy * sy;
+    if (d <= 0.01f) return 0;
+
+    *b = ((float)count * syx - sy * sx) / d;
+    *a = (sx - (*b) * sy) / (float)count;
+    return 1;
+}
+
+/*
+ * find_upper_repair_start —— 确定单上拐点拟合向近处补线的起始行
+ *
+ * 从上拐点向row0搜索；找到连续 SC_UPPER_STOP_VALID_ROWS 行真实边界后，
+ * 保留这段真实边界，只返回它与上拐点之间缺口的第一行。
+ */
+static int16 find_upper_repair_start(const uint8 *boundary_valid,
+                                     int16 upper_row)
+{
+    int16 row;
+    int16 streak = 0;
+
+    for (row = upper_row - 1; row >= 0; row--) {
+        if (boundary_valid[row]) {
+            streak++;
+            if (streak >= SC_UPPER_STOP_VALID_ROWS)
+                return (int16)(row + streak);
+        } else {
+            streak = 0;
+        }
+    }
+    return 0;
+}
+
+/*
+ * prepare_hybrid_side_fit —— 为一侧选择拟合方式，但暂不覆盖边界
+ *
+ * 有上下两个拐点：两个拐点确定4个实际采样位置进行原拟合；
+ * 只有上拐点：从上拐点向远处取连续8个真实边界点拟合。
+ */
+static uint8 prepare_hybrid_side_fit(int type,
+                                     uint8 down_flag, int16 down_row,
+                                     int16 up_row,
+                                     const uint8 *boundary_valid,
+                                     int16 *repair_start,
+                                     float *b, float *a)
+{
+    int16 row;
+
+    if (boundary_valid == 0 || repair_start == 0 || b == 0 || a == 0)
+        return 0;
+
+    if (down_flag && down_row >= 2 && up_row <= MC_IMAGE_H - 3
+     && down_row < up_row) {
+        advanced_regression(type,
+            down_row - 2, down_row, up_row, up_row + 2);
+        *repair_start = down_row;
+        *b = parameterB;
+        *a = parameterA;
+        return 1;
+    }
+
+    if (up_row < 0 || up_row + SC_UPPER_FIT_POINTS > MC_IMAGE_H)
+        return 0;
+    for (row = up_row; row < up_row + SC_UPPER_FIT_POINTS; row++) {
+        if (!boundary_valid[row]) return 0;
+    }
+    if (!regression_continuous_points(
+            type, up_row, SC_UPPER_FIT_POINTS, b, a))
+        return 0;
+
+    *repair_start = find_upper_repair_start(boundary_valid, up_row);
+    return 1;
+}
+
+/*
  * repair_cross_center —— 用近处真实车道中点拟合直行中线
  *
  * 左右边界分别拟合时拐点高度可能不同，若直接逐行取平均会拉偏中线。
@@ -420,16 +523,17 @@ void FindCrossTurnPoint(void)
 /*
  * CrossLineRepair —— 十字触发判定 + 拟合补线
  *
- * 触发条件：
+ * 四拐点完整补线条件：
  *   左右边界分别统计连续丢线，任意一侧最长丢线 >= 4，
  *   四个差分拐点全部找到，
  *   且四拐点成对（左右上/下拐点行差 ≤ 30）
  *
- * 弯道保护：sc_guai == 1 时完全禁止补线
+ * 混合补线条件：
+ *   左右上拐点均由差分法找到，且行差 ≤ 30。
+ *   某侧有上下两个拐点时，使用两个拐点确定的4个采样点；
+ *   某侧只有上拐点时，使用上拐点远端连续8个真实边界点。
  *
- * 补线流程：
- *   左/右差分拐点 → advanced_regression() → run() 补边界
- *   中线 → repair_cross_center() 优先，退化用平均中线
+ * 弯道保护：sc_guai == 1 时完全禁止补线。
  */
 uint8 CrossLineRepair(void)
 {
@@ -438,7 +542,7 @@ uint8 CrossLineRepair(void)
     uint8 right_current_lost = 0;
     uint8 left_longest_lost = 0;
     uint8 right_longest_lost = 0;
-    uint8 trigger;
+    uint8 four_corner_trigger;
 
     flagl = 0; flagr = 0; sc_a = 0;
 
@@ -467,47 +571,84 @@ uint8 CrossLineRepair(void)
 
     // ── 触发判定 ──
     // row0=近车：下拐点(小y) < 上拐点(大y)
-    trigger = (sc_a >= SC_CROSS_MIN_LOST_ROWS
+    four_corner_trigger = (sc_a >= SC_CROSS_MIN_LOST_ROWS
             && l_down_flag && l_up_flag && r_down_flag && r_up_flag
             && lefty[0] < lefty[1] && righty[0] < righty[1]
             && sc_abs(lefty[1] - righty[1]) <= SC_CROSS_PAIR_ROW_DIFF
             && sc_abs(lefty[0] - righty[0]) <= SC_CROSS_PAIR_ROW_DIFF);
 
-    if (!trigger) return 0;
+    if (four_corner_trigger && !sc_guai) {
+        // 四拐点完整有效：保持原来的4采样点拟合与直行中线拟合。
+        if (lefty[0] >= 2 && lefty[1] <= MC_IMAGE_H - 3
+         && lefty[0] < lefty[1]) {
+            advanced_regression(1,
+                lefty[0] - 2, lefty[0], lefty[1], lefty[1] + 2);
+            run(1, lefty[0], lefty[1], parameterB, parameterA);
+            flagl = 1;
+        }
 
-    // ── 左边界拟合与补线 ──
-    if (lefty[0] >= 2 && lefty[1] <= MC_IMAGE_H - 3
-        && lefty[0] < lefty[1] && !sc_guai) {
-        advanced_regression(1,
-            lefty[0] - 2, lefty[0], lefty[1], lefty[1] + 2);
-        run(1, lefty[0], lefty[1], parameterB, parameterA);
-        flagl = 1;
-    }
+        if (righty[0] >= 2 && righty[1] <= MC_IMAGE_H - 3
+         && righty[0] < righty[1]) {
+            advanced_regression(2,
+                righty[0] - 2, righty[0], righty[1], righty[1] + 2);
+            run(2, righty[0], righty[1], parameterB, parameterA);
+            flagr = 1;
+        }
 
-    // ── 右边界拟合与补线 ──
-    if (righty[0] >= 2 && righty[1] <= MC_IMAGE_H - 3
-        && righty[0] < righty[1] && !sc_guai) {
-        advanced_regression(2,
-            righty[0] - 2, righty[0], righty[1], righty[1] + 2);
-        run(2, righty[0], righty[1], parameterB, parameterA);
-        flagr = 1;
-    }
-
-    // ── 中线补线 ──
-    if ((r_down_flag || l_down_flag) && !sc_guai) {
         if (flagl && flagr) {
-            int16 start = lefty[0] < righty[0] ? lefty[0] : righty[0];  // 近端
-            int16 end = lefty[1] > righty[1] ? lefty[1] : righty[1];    // 远端
-            if (!repair_cross_center(start, end)) {
+            int16 start = lefty[0] < righty[0] ? lefty[0] : righty[0];
+            int16 end = lefty[1] > righty[1] ? lefty[1] : righty[1];
+            if (!repair_cross_center(start, end))
                 run(0, start, end, 0.0f, 0.0f);
-            }
         } else if (flagl) {
-            run(0, lefty[0], lefty[1], parameterB, parameterA);
+            run(0, lefty[0], lefty[1], 0.0f, 0.0f);
         } else if (flagr) {
-            run(0, righty[0], righty[1], parameterB, parameterA);
+            run(0, righty[0], righty[1], 0.0f, 0.0f);
+        }
+        return (uint8)(flagl || flagr);
+    }
+
+    /*
+     * 四拐点条件未通过时，只要左右上拐点都可靠，就左右独立选择拟合方式：
+     *   - 该侧上下拐点成对：仍用两个拐点确定的4个采样点；
+     *   - 该侧只有上拐点：改用上拐点远端连续8个真实边界点。
+     */
+    if (l_up_flag && r_up_flag && !sc_guai
+     && sc_abs(lefty[1] - righty[1]) <= SC_CROSS_PAIR_ROW_DIFF) {
+        int16 left_start, right_start;
+        float left_b, left_a, right_b, right_a;
+        uint8 left_ready;
+        uint8 right_ready;
+
+        left_ready = prepare_hybrid_side_fit(
+            1, l_down_flag, lefty[0], lefty[1], g_boundary_left,
+            &left_start, &left_b, &left_a);
+        right_ready = prepare_hybrid_side_fit(
+            2, r_down_flag, righty[0], righty[1], g_boundary_right,
+            &right_start, &right_b, &right_a);
+
+        // 两侧拟合参数都可靠后才真正覆盖，避免只补一边造成中线偏移。
+        if (left_ready && right_ready) {
+            int16 start = left_start < right_start ? left_start : right_start;
+            int16 end = lefty[1] > righty[1] ? lefty[1] : righty[1];
+
+            run(1, left_start, lefty[1], left_b, left_a);
+            run(2, right_start, righty[1], right_b, right_a);
+            flagl = 1;
+            flagr = 1;
+
+            // 与上位机一致：任意一侧发生补线的行都重新取左右边界平均。
+            for (i = start; i < end; i++) {
+                if ((i >= left_start && i < lefty[1])
+                 || (i >= right_start && i < righty[1])) {
+                    g_center_line[i] =
+                        (int16)((g_left_edge[i] + g_right_edge[i]) / 2);
+                }
+            }
+            return 1;
         }
     }
-    return (uint8)(flagl || flagr);
+    return 0;
 }
 
 /*

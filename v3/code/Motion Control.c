@@ -27,12 +27,14 @@
 // 这些参数在 config.c / config.h 中有同名全局变量（加 g_mc_ 前缀）。
 // 上电时从 Flash 加载 → ApplyParams() 同步到此处。
 static int16   g_straight_cruise_speed = 3000; // 直道巡航速度
+static int16   g_short_cruise_speed = 3000;    // 短直道巡航速度
 static int16   g_curve_cruise_speed = 1500;    // 弯道巡航速度
 static int16   g_aim_row      = 35;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
 static uint8   g_track_threshold = 170;// 出线检测灰度平均值阈值
 static int16   g_steer_deadzone = 5;   // 转向死区（偏差绝对值 < 此值不转）
 static float   g_dev_lpf_alpha = 0.4f; // 偏差低通滤波系数（新数据权重）
-static float   g_curve_threshold = 0.5f; // |Slope|达到该值时判为弯道
+static float   g_short_threshold = 0.15f;// |Slope| < 此为纯直道
+static float   g_curve_threshold = 0.55f; // |Slope| ≥ 此为弯道
 static int16   g_gyro_kd = 3;            // Z轴角速度阻尼系数
 
 // ─────────── 图像边缘与中线（公开给 Scene 模块读取）───────────
@@ -50,6 +52,7 @@ static int16   g_raw_deviation;        // 未经滤波的原始偏差
 static uint8   g_line_valid;           // 1=有赛道（出线检测通过）
 static uint8   g_near_avg;             // 近车行的像素平均值（供 Track Test 页显示）
 static uint8   g_cross_active;         // 1=十字补线激活（供 Data 页显示）
+static int16    g_prestart_ticks;       // 发车前等待滴答（5ms/滴答，200=1秒），>0期间不驱动电机
 
 // IMU 数据与角速度阻尼
 static float g_roll, g_pitch, g_yaw;
@@ -87,11 +90,14 @@ static float abs_float(float value) {
 }
 
 static tag_PD_T *mc_active_pd(void) {
-    return g_road_type == MC_ROAD_CURVE ? &g_curve_pd : &g_straight_pd;
+    if (g_road_type == MC_ROAD_CURVE) return &g_curve_pd;
+    if (g_road_type == MC_ROAD_SHORT_STRAIGHT) return &g_short_pd;
+    return &g_straight_pd;
 }
 
 static void mc_clear_all_pd(void) {
     General_PD_Clear(&g_straight_pd);
+    General_PD_Clear(&g_short_pd);
     General_PD_Clear(&g_curve_pd);
     g_pd_output = 0.0f;
 }
@@ -210,14 +216,21 @@ static void mc_image_process(void) {
     }
 
     // 6) 更新道路类型。十字直接按直道；普通帧用Slope连续3帧确认。
+    //    |slope| < short_threshold   → 纯直道
+    //    short_threshold ≤ |slope| < curve_threshold → 短直道
+    //    |slope| ≥ curve_threshold   → 弯道
     g_cross_active = cross_repaired;
     if (cross_repaired) {
         mc_force_road_type(MC_ROAD_STRAIGHT);
     } else if (fit_valid) {
+        float abs_slope = abs_float(fit_slope);
         g_road_slope = fit_slope;
-        mc_update_road_type(
-            abs_float(fit_slope) >= g_curve_threshold
-            ? MC_ROAD_CURVE : MC_ROAD_STRAIGHT);
+        if (abs_slope < g_short_threshold)
+            mc_update_road_type(MC_ROAD_STRAIGHT);
+        else if (abs_slope < g_curve_threshold)
+            mc_update_road_type(MC_ROAD_SHORT_STRAIGHT);
+        else
+            mc_update_road_type(MC_ROAD_CURVE);
     } else {
         mc_cancel_road_candidate();
     }
@@ -293,13 +306,26 @@ static void mc_imu_read(void) {
  *  仅在 MC_MODE_AUTO_RUN 下实际驱动电机。
  */
 static void mc_steering_control(void) {
-    int16 base_speed = g_road_type == MC_ROAD_CURVE
-                     ? g_curve_cruise_speed : g_straight_cruise_speed;
+    int16 base_speed;
     float steer = g_pd_output + g_gyro_output;
     float left_value;
     float right_value;
     float peak;
     int16 left, right;
+
+    if (g_road_type == MC_ROAD_CURVE)
+        base_speed = g_curve_cruise_speed;
+    else if (g_road_type == MC_ROAD_SHORT_STRAIGHT)
+        base_speed = g_short_cruise_speed;
+    else
+        base_speed = g_straight_cruise_speed;
+
+    // ── 发车前等待1秒：IMU滤波稳定 + 摄像头热身，不驱动电机 ──
+    if (g_prestart_ticks > 0) {
+        g_prestart_ticks--;
+        g_motor_left = g_motor_right = 0;
+        return;
+    }
 
     // ── 丢线保护：停车 + 锁定，必须重新进入 Auto Run 才能再次启动 ──
     if (!g_line_valid) {
@@ -497,6 +523,7 @@ void MotionControl_SetMode(MotionControlMode mode) {
         g_road_type = MC_ROAD_STRAIGHT;
         g_road_candidate = MC_ROAD_STRAIGHT;
         g_road_candidate_frames = 0;
+        g_prestart_ticks = 200;                         // 发车前等待1秒（200×5ms）
         g_auto_run_ticks_left = g_auto_run_timeout * 200;  // 5ms 滴答，秒→滴答
     }
 
@@ -541,7 +568,10 @@ void MotionControl_ApplyParams(void) {
         g_mc_straight_cruise_speed, 0, MC_MOTOR_LIMIT);
     g_mc_curve_cruise_speed = clamp_i16(
         g_mc_curve_cruise_speed, 0, MC_MOTOR_LIMIT);
+    g_mc_short_cruise_speed = clamp_i16(
+        g_mc_short_cruise_speed, 0, MC_MOTOR_LIMIT);
     g_straight_cruise_speed = g_mc_straight_cruise_speed;
+    g_short_cruise_speed = g_mc_short_cruise_speed;
     g_curve_cruise_speed = g_mc_curve_cruise_speed;
 
     g_mc_aim_row = clamp_i16(g_mc_aim_row, 1, MC_IMAGE_H);
@@ -558,6 +588,10 @@ void MotionControl_ApplyParams(void) {
     if (g_mc_dev_lpf_alpha < 0.0f) g_mc_dev_lpf_alpha = 0.0f;
     if (g_mc_dev_lpf_alpha > 1.0f) g_mc_dev_lpf_alpha = 1.0f;
     g_dev_lpf_alpha = g_mc_dev_lpf_alpha;
+
+    if (g_mc_short_threshold < 0.0f) g_mc_short_threshold = 0.0f;
+    if (g_mc_short_threshold > 5.0f) g_mc_short_threshold = 5.0f;
+    g_short_threshold = g_mc_short_threshold;
 
     if (g_mc_curve_threshold < 0.0f) g_mc_curve_threshold = 0.0f;
     if (g_mc_curve_threshold > 5.0f) g_mc_curve_threshold = 5.0f;
@@ -576,6 +610,15 @@ void MotionControl_ApplyParams(void) {
     if (g_straight_pd.fMax_Out < 0.0f) g_straight_pd.fMax_Out = 0.0f;
     if (g_straight_pd.fMax_Out > 10000.0f) g_straight_pd.fMax_Out = 10000.0f;
 
+    if (g_short_pd.fKp < 0.0f) g_short_pd.fKp = 0.0f;
+    if (g_short_pd.fKp > 500.0f) g_short_pd.fKp = 500.0f;
+    if (g_short_pd.fKd < 0.0f) g_short_pd.fKd = 0.0f;
+    if (g_short_pd.fKd > 500.0f) g_short_pd.fKd = 500.0f;
+    if (g_short_pd.alpha < 0.0f) g_short_pd.alpha = 0.0f;
+    if (g_short_pd.alpha > 1.0f) g_short_pd.alpha = 1.0f;
+    if (g_short_pd.fMax_Out < 0.0f) g_short_pd.fMax_Out = 0.0f;
+    if (g_short_pd.fMax_Out > 10000.0f) g_short_pd.fMax_Out = 10000.0f;
+
     if (g_curve_pd.fKp < 0.0f) g_curve_pd.fKp = 0.0f;
     if (g_curve_pd.fKp > 500.0f) g_curve_pd.fKp = 500.0f;
     if (g_curve_pd.fKd < 0.0f) g_curve_pd.fKd = 0.0f;
@@ -588,6 +631,9 @@ void MotionControl_ApplyParams(void) {
     General_PD_Update(&g_straight_pd,
                       g_straight_pd.fKp, g_straight_pd.fKd,
                       g_straight_pd.alpha, g_straight_pd.fMax_Out);
+    General_PD_Update(&g_short_pd,
+                      g_short_pd.fKp, g_short_pd.fKd,
+                      g_short_pd.alpha, g_short_pd.fMax_Out);
     General_PD_Update(&g_curve_pd,
                       g_curve_pd.fKp, g_curve_pd.fKd,
                       g_curve_pd.alpha, g_curve_pd.fMax_Out);

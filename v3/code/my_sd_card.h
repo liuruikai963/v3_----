@@ -15,7 +15,7 @@
 *                   VCC                  3.3V电源
 *                   GND                  电源地
 *                   注意：
-*                   1. 仅支持 SDHC 卡（2GB~32GB）
+*                   1. 支持 MMC、SD V1、SD V2 和 SDHC
 *                   2. 使用硬件 SPI2，提高 SD 卡读写速度
 *                   3. 可与 IMU660RA 同时使用，无引脚冲突
 *                   4. CS 由驱动内部手动管理
@@ -27,109 +27,117 @@
 
 #include "zf_common_headfile.h"
 #include "zf_driver_spi.h"
+#include "zf_driver_gpio.h"
 
 //=================================================== SD 卡 SPI 配置 ==================================================
-// SD 卡使用硬件 SPI2（PB12-PB15），与 IMU660RA 使用的 SPI3 完全独立
-// 两者可同时启用，无需切换
-#define SD_SPI                         (SPI_2)                                  // SD 使用硬件 SPI2
-#define SD_SPI_INIT_SPEED              (400 * 1000)                             // 初始化阶段低速时钟
-#define SD_SPI_DATA_SPEED              (18 * 1000 * 1000)                       // 初始化完成后的数据时钟
-#define SD_SPI_SCK_PIN                 (SPI2_MAP0_SCK_B13)                      // SD SCK  -> PB13
-#define SD_SPI_MOSI_PIN                (SPI2_MAP0_MOSI_B15)                     // SD MOSI -> PB15
-#define SD_SPI_MISO_PIN                (SPI2_MAP0_MISO_B14)                     // SD MISO -> PB14
-#define SD_SPI_CS_PIN                  (B12)                                    // SD CS   -> PB12
+// 保留本车原有接线：SD 使用硬件 SPI2，CS 仍为 PB12，不采用学长代码中的 D9。
+#define SD_SPI                         (SPI_2)
+#define SD_SPI_INIT_SPEED              (400 * 1000)                             // 初始化阶段不超过 400kHz
+#define SD_SPI_DATA_SPEED              (10 * 1000 * 1000)                       // 学长稳定版本的高速时钟 10MHz
+#define SD_SPI_SCK_PIN                 (SPI2_MAP0_SCK_B13)
+#define SD_SPI_MOSI_PIN                (SPI2_MAP0_MOSI_B15)
+#define SD_SPI_MISO_PIN                (SPI2_MAP0_MISO_B14)
+#define SD_SPI_CS_PIN                  (B12)
 
+// 学长库命名兼容：新移植代码和原有代码可使用同一组引脚配置。
+#define SD_SPI_NUM                     SD_SPI
+#define SD_SCLK                        SD_SPI_SCK_PIN
+#define SD_MOSI                        SD_SPI_MOSI_PIN
+#define SD_MISO                        SD_SPI_MISO_PIN
+#define SD_CS                          SD_SPI_CS_PIN
+#define SPI_LOW_SPEED                  SD_SPI_INIT_SPEED
+#define SPI_HIGH_SPEED                 SD_SPI_DATA_SPEED
+
+//=================================================== SD 卡类型定义 ==================================================
+#define SD_TYPE_ERR                    0x00
+#define SD_TYPE_MMC                    0x01
+#define SD_TYPE_V1                     0x02
+#define SD_TYPE_V2                     0x04
+#define SD_TYPE_V2HC                   0x06
 
 //=================================================== SD 卡命令定义 ==================================================
-#define SD_CMD0                         0                                       // GO_IDLE_STATE      复位 SD 卡到空闲状态
-#define SD_CMD8                         8                                       // SEND_IF_COND       检测 SD 卡接口电压
-#define SD_CMD12                        12                                      // STOP_TRANSMISSION  停止多扇区数据传输
-#define SD_CMD17                        17                                      // READ_SINGLE_BLOCK  读取单个扇区
-#define SD_CMD18                        18                                      // READ_MULTIPLE_BLOCK 读取多个扇区
-#define SD_CMD24                        24                                      // WRITE_BLOCK        写入单个扇区
-#define SD_CMD25                        25                                      // WRITE_MULTIPLE_BLOCK 写入多个扇区
-#define SD_CMD55                        55                                      // APP_CMD            应用命令前缀
-#define SD_CMD58                        58                                      // READ_OCR           读取 OCR 寄存器
-#define SD_ACMD41                       41                                      // SEND_OP_COND       发送操作条件 启动初始化
+#define SD_CMD0                         0
+#define SD_CMD1                         1
+#define SD_CMD8                         8
+#define SD_CMD9                         9
+#define SD_CMD10                        10
+#define SD_CMD12                        12
+#define SD_CMD16                        16
+#define SD_CMD17                        17
+#define SD_CMD18                        18
+#define SD_CMD23                        23
+#define SD_CMD24                        24
+#define SD_CMD25                        25
+#define SD_ACMD41                       41
+#define SD_CMD55                        55
+#define SD_CMD58                        58
+#define SD_CMD59                        59
+
+// 学长库命令名兼容。
+#define CMD0                            SD_CMD0
+#define CMD1                            SD_CMD1
+#define CMD8                            SD_CMD8
+#define CMD9                            SD_CMD9
+#define CMD10                           SD_CMD10
+#define CMD12                           SD_CMD12
+#define CMD16                           SD_CMD16
+#define CMD17                           SD_CMD17
+#define CMD18                           SD_CMD18
+#define CMD23                           SD_CMD23
+#define CMD24                           SD_CMD24
+#define CMD25                           SD_CMD25
+#define CMD41                           SD_ACMD41
+#define CMD55                           SD_CMD55
+#define CMD58                           SD_CMD58
+#define CMD59                           SD_CMD59
 
 //=================================================== SD 卡通信常量 ==================================================
-#define SD_BLOCK_SIZE                   512                                     // 扇区大小 每个扇区固定为 512 字节
-#define SD_R1_IDLE                      0x01                                    // R1 响应: SD 卡处于空闲状态 (尚未完成初始化)
+#define SD_BLOCK_SIZE                   512
+#define SD_R1_IDLE                      0x01
+#define SD_DATA_TOKEN_START             0xFE                                    // 单扇区/读取数据起始令牌
+#define SD_DATA_TOKEN_MULTI_WRITE       0xFC                                    // 多扇区写入每块数据的起始令牌
+#define SD_DATA_TOKEN_STOP              0xFD                                    // 多扇区写入停止令牌
+#define SD_DATA_RES_MASK                0x1F
+#define SD_DATA_RES_ACCEPT              0x05
 
-#define SD_DATA_TOKEN_START             0xFE                                    // 数据起始令牌 表示紧接着是数据块内容
-#define SD_DATA_RES_MASK                0x1F                                    // 写入响应掩码  用于提取写入响应中的状态位
-#define SD_DATA_RES_ACCEPT              0x05                                    // 写入响应: 数据已被接受
-#define SD_DATA_TOKEN_STOP              0xFD                                    // 多扇区写入停止令牌 用于结束多扇区传输
+typedef enum
+{
+    MSD_RESPONSE_NO_ERROR   = 0x00,
+    MSD_IN_IDLE_STATE       = 0x01,
+    MSD_ERASE_RESET         = 0x02,
+    MSD_ILLEGAL_COMMAND     = 0x04,
+    MSD_COM_CRC_ERROR       = 0x08,
+    MSD_ERASE_SEQUENCE_ERROR= 0x10,
+    ADDRESS_ERROR           = 0x20,
+    MSD_PARAMETER_ERROR     = 0x40,
+    MSD_OTHER_ERROR         = 0xAA,
+    MSD_RESPONSE_FAILURE    = 0xFF
+} SDHCRES;
 
-//=================================================== 结构体定义 =====================================================
 typedef struct
 {
-    uint32  block_count;                                                        // SD 卡总扇区数 (每个扇区 512 字节)
+    uint32 block_count;                                                         // 总扇区数，每扇区 512 字节
 } sd_info_struct;
 
-//=================================================== 函数声明 =======================================================
+extern uint8 SD_Type;                                                           // 当前卡类型，取值为 SD_TYPE_xxx
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      SD 卡初始化 仅支持 SDHC 卡
-// 参数说明     void
-// 返回参数     uint8           0 表示初始化成功 非 0 表示失败 (错误码见 sd.c 内注释)
-// 使用示例     sd_init();
-// 备注信息     初始化前请确保 SD 卡已正确插入并供电
-//-------------------------------------------------------------------------------------------------------------------
-uint8   sd_init            (void);
+//=================================================== 本地原有公开接口 ================================================
+uint8   sd_init                 (void);
+uint32  sd_get_block_count      (void);
+void    sd_boot_test            (void);
+uint8   sd_read_sector          (uint8 *buf, uint32 sector, uint32 count);
+uint8   sd_write_sector         (const uint8 *buf, uint32 sector, uint32 count);
+uint8   SD_read_sector_data     (uint8 *buf, uint32 sector, uint32 count);
+uint8   SD_write_sector_data    (uint8 *buf, uint32 sector, uint32 count);
+uint8   sd_WriteDisk            (const uint8 *buf, uint32 sector, uint32 count);
+uint8   sd_spi_rw               (uint8 data);
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      获取 SD 卡总扇区数
-// 参数说明     void
-// 返回参数     uint32          SD 卡总扇区数 (每个扇区 512 字节)
-// 使用示例     block_count = sd_get_block_count();
-// 备注信息     必须在 sd_init 成功后才能调用
-//-------------------------------------------------------------------------------------------------------------------
-uint32  sd_get_block_count (void);
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      SD 卡启动自检
-// 参数说明     void
-// 返回参数     void
-// 使用示例     sd_boot_test();
-// 备注信息     初始化并只读 0 号扇区，失败时提示后继续启动
-//-------------------------------------------------------------------------------------------------------------------
-void    sd_boot_test       (void);
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      读取 SD 卡扇区数据
-// 参数说明     buf             数据存储缓冲区 每个扇区需要 512 字节空间
-// 参数说明     sector          起始扇区号 (从 0 开始)
-// 参数说明     count           要读取的扇区个数
-// 返回参数     uint8           0 表示读取成功 非 0 表示失败
-// 使用示例     sd_read_sector(buffer, 0, 1);  // 读取扇区 0 的 1 个扇区
-// 备注信息     count 为 1 时使用 CMD17 单扇区读 大于 1 时使用 CMD18 多扇区读
-//-------------------------------------------------------------------------------------------------------------------
-uint8   sd_read_sector     (uint8 *buf, uint32 sector, uint32 count);
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      写入 SD 卡扇区数据
-// 参数说明     buf             要写入的数据缓冲区 每个扇区需要 512 字节空间
-// 参数说明     sector          起始扇区号 (从 0 开始)
-// 参数说明     count           要写入的扇区个数
-// 返回参数     uint8           0 表示写入成功 非 0 表示失败
-// 使用示例     sd_write_sector(buffer, 0, 1);  // 向扇区 0 写入 1 个扇区
-// 备注信息     count 为 1 时使用 CMD24 单扇区写 大于 1 时使用 CMD25 多扇区写
-//              写入扇区 0 会破坏 MBR 分区表 请谨慎使用
-//-------------------------------------------------------------------------------------------------------------------
-uint8   sd_write_sector    (const uint8 *buf, uint32 sector, uint32 count);
-
-// 兼容旧移植模块接口：内部直接调用 sd_read_sector/sd_write_sector
-uint8   SD_read_sector_data(uint8 *buf, uint32 sector, uint32 count);
-uint8   sd_WriteDisk       (const uint8 *buf, uint32 sector, uint32 count);
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介      硬件 SPI 收发一个字节 (同时收发)
-// 参数说明     data            要发送的数据
-// 返回参数     uint8           接收到的数据
-// 使用示例     rx = sd_spi_rw(0xFF);  // 发送 0xFF 并接收一字节
-// 备注信息     内部调用 spi_transfer_8bit 实现 用户一般无需直接调用
-//-------------------------------------------------------------------------------------------------------------------
-uint8   sd_spi_rw          (uint8 data);
+//=================================================== 学长库新增兼容接口 ==============================================
+void    SdSpiSpeedLow           (void);
+uint8   sd_spiReadWrite         (uint8 data);
+uint8   SdGetCID                (uint8 *cid_data);
+uint8   SdGetCSD                (uint8 *csd_data);
+uint32  sd_GetSectorCount       (void);
+SDHCRES sd_ReadDisk             (uint8 *buf, uint32 sector, uint8 count);
 
 #endif /* CODE_SD_H_ */
