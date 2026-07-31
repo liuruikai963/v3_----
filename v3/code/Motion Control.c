@@ -185,28 +185,9 @@ static void mc_image_process(void) {
                              &g_left_max_white_count,
                              &g_right_max_white_count);
 
-    // 摄像头物理旋转180°，数组左右与小车实际左右相反：
-    //   数组小列号侧(搜线的left) = 小车右侧
-    //   数组大列号侧(搜线的right) = 小车左侧
-    // 统一交换为小车视角：g_left_edge=小车左，g_right_edge=小车右。
-    // 中线对称不受影响；边界标志、最长白列计数同步交换保持一致。
-    {
-        int16  tmp_edge, tmp_count;
-        uint8  tmp_ok;
-        int16  row_i;
-        for (row_i = 0; row_i < MC_IMAGE_H; row_i++) {
-            tmp_edge            = g_left_edge[row_i];
-            g_left_edge[row_i]  = g_right_edge[row_i];
-            g_right_edge[row_i] = tmp_edge;
-
-            tmp_ok                    = g_boundary_left[row_i];
-            g_boundary_left[row_i]    = g_boundary_right[row_i];
-            g_boundary_right[row_i]   = tmp_ok;
-        }
-        tmp_count                = g_left_max_white_count;
-        g_left_max_white_count   = g_right_max_white_count;
-        g_right_max_white_count  = tmp_count;
-    }
+    // 摄像头物理旋转180°，数组左右与小车实际左右相反。
+    // 搜线函数 LongestWhiteColumnSearch 已在内部直接按小车视角输出，
+    // 无需再交换：g_left_edge=小车左(数组大列号侧)、g_right_edge=小车右(数组小列号侧)。
 
     // 4) 场景补线：十字补线优先；非十字帧才判断直弯并执行普通归线
     FindCrossTurnPoint();

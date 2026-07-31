@@ -24,7 +24,7 @@
 #define SC_CROSS_MIN_LOST_ROWS       4   // 十字：任意一侧边界连续丢失的最少行数
 #define SC_CROSS_PAIR_ROW_DIFF      30   // 十字：左右同类拐点允许的最大行差
 #define SC_UPPER_FIT_POINTS          8   // 仅有上拐点的一侧：向远处取8个真实边界点
-#define SC_UPPER_STOP_VALID_ROWS     3   // 向近处补线时，遇到连续3行真实边界后停止
+#define SC_UPPER_STOP_VALID_ROWS     4   // 向近处补线时，遇到连续4行真实边界后停止
 #define SC_RETURN_LINE_MIN_VALID     3   // 归线：截止前至少连续找到3行真实边界
 #define SC_RETURN_LINE_JUMP         20   // 归线：真实边界跳到默认值的最小突变量
 
@@ -412,7 +412,7 @@ static uint8 repair_cross_center(int16 startline, int16 endline)
     float d, b, a;
 
     for (row = 0; row < startline; row++) {
-        // 交换后 g_left=小车左(大列号)、g_right=小车右(小列号)，宽度取绝对值。
+        // 搜线内部已镜像为小车视角：g_left=小车左(大列号)、g_right=小车右(小列号)，宽度取绝对值。
         if (g_boundary_left[row] && g_boundary_right[row]
          && sc_abs(g_right_edge[row] - g_left_edge[row]) < MC_IMAGE_W * 3 / 4) {
             float y = (float)row;
@@ -656,7 +656,7 @@ uint8 CrossLineRepair(void)
  * BoundaryReturnLineRepair —— 非十字帧的普通弯道归线
  *
  * 左右边界分别判断、分别延伸。任意一侧归线后，都重新计算受影响行的中线。
- * 默认值沿用最长白列搜线结果：左边界为0，右边界为MC_IMAGE_W-1。
+ * 默认值沿用最长白列搜线结果（小车视角）：左边界为 MC_IMAGE_W-1(187)，右边界为 0。
  */
 void BoundaryReturnLineRepair(void)
 {
@@ -667,7 +667,7 @@ void BoundaryReturnLineRepair(void)
     uint8 left_returned;
     uint8 right_returned;
 
-    // 搜线结果已按小车视角交换：g_left_edge=小车左(数组大列号侧,兜底187)，
+    // 搜线内部已镜像为小车视角：g_left_edge=小车左(数组大列号侧,兜底187)，
     // g_right_edge=小车右(数组小列号侧,兜底0)，默认值参数随侧别对应。
     left_returned = return_edge_after_cutoff(
         g_left_edge, g_boundary_left, MC_IMAGE_W - 1, &left_cutoff);

@@ -154,9 +154,11 @@ uint8 OtsuMethod(const uint8 *image, uint16 width, uint16 height)
  *
  * @note
  * 第一步：每列从 row0（离车最近）向下统计连续白点数量。
- * 第二步：分别从左向右、从右向左寻找最长白列。
+ * 第二步：寻找最长白列。摄像头旋转180°后数组左右与小车相反，
+ *         这里直接按小车视角输出：
+ *           left  = 小车左边界 = 数组大列号侧，兜底 width-1
+ *           right = 小车右边界 = 数组小列号侧，兜底 0
  * 第三步：在各自最长白列的有效范围内，用白→黑跳变寻找每行边界。
- * 找不到左跳变时左边界保持 0；找不到右跳变时右边界保持 width-1。
  */
 void LongestWhiteColumnSearch(const uint8 *image,
                               uint16 width,
@@ -201,10 +203,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
         col_white_count[col] = count;
     }
 
-    // 左最长白列：左→右扫描；相同长度时保留最先遇到的左侧列。
+    // 左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
     left_max_col = mid;
     *left_max_count = 0;
-    for (col = 0; col < (int16)width; col++)
+    for (col = (int16)width - 1; col >= 0; col--)
     {
         if (col_white_count[col] > *left_max_count)
         {
@@ -213,10 +215,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
         }
     }
 
-    // 右最长白列：右→左扫描；相同长度时保留最先遇到的右侧列。
+    // 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
     right_max_col = mid;
     *right_max_count = 0;
-    for (col = (int16)width - 1; col >= 0; col--)
+    for (col = 0; col < (int16)width; col++)
     {
         if (col_white_count[col] > *right_max_count)
         {
@@ -232,20 +234,20 @@ void LongestWhiteColumnSearch(const uint8 *image,
 
     for (row = 0; row < (int16)height; row++)
     {
-        int16 left = 0;
-        int16 right = (int16)width - 1;
+        int16 left = (int16)width - 1;
+        int16 right = 0;
         uint8 found_left = 0;
         uint8 found_right = 0;
         uint8 boundary_left = 0;
         uint8 boundary_right = 0;
 
-        // 从左最长白列向左搜索白→黑跳变。
+        // 小车左边界：从左最长白列(数组大列号)向右搜索白→黑跳变。
         if (row < left_valid_end)
         {
-            for (col = left_max_col; col >= 1; col--)
+            for (col = left_max_col; col < (int16)width - 1; col++)
             {
                 if (image[(uint32)row * width + (uint16)col] > threshold
-                    && image[(uint32)row * width + (uint16)(col - 1)] <= threshold)
+                    && image[(uint32)row * width + (uint16)(col + 1)] <= threshold)
                 {
                     left = col;
                     found_left = 1;
@@ -255,20 +257,20 @@ void LongestWhiteColumnSearch(const uint8 *image,
             }
         }
 
-        // 向左没有找到真实跳变时，左边界保持屏幕左侧 0。
+        // 没有找到真实跳变时，左边界保持屏幕最右 width-1（数组大列号侧）。
         if (!found_left)
         {
-            left = 0;
+            left = (int16)width - 1;
             found_left = 1;
         }
 
-        // 从右最长白列向右搜索白→黑跳变。
+        // 小车右边界：从右最长白列(数组小列号)向左搜索白→黑跳变。
         if (row < right_valid_end)
         {
-            for (col = right_max_col; col < (int16)width - 1; col++)
+            for (col = right_max_col; col >= 1; col--)
             {
                 if (image[(uint32)row * width + (uint16)col] > threshold
-                    && image[(uint32)row * width + (uint16)(col + 1)] <= threshold)
+                    && image[(uint32)row * width + (uint16)(col - 1)] <= threshold)
                 {
                     right = col;
                     found_right = 1;
@@ -278,14 +280,15 @@ void LongestWhiteColumnSearch(const uint8 *image,
             }
         }
 
-        // 向右没有找到真实跳变时，右边界保持屏幕右侧 width-1。
+        // 没有找到真实跳变时，右边界保持屏幕最左 0（数组小列号侧）。
         if (!found_right)
         {
-            right = (int16)width - 1;
+            right = 0;
             found_right = 1;
         }
 
-        if (found_left && found_right && right > left)
+        // 小车视角下 left(数组大列号) > right(数组小列号)，检查两者相对位置。
+        if (found_left && found_right && left > right)
         {
             left_edge[row] = left;
             right_edge[row] = right;

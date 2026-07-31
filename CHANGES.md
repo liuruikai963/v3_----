@@ -6,14 +6,26 @@
 > 记录顺序：新 → 旧（顶部最新）。
 
 ---
-### 2026-07-31 | 左右坐标统一：搜线结果交换为小车视角
+### 2026-07-31 | 单上拐点补线停止条件：连续3行 → 4行
 
 | 改动 | 文件 | 详情 |
 |---|---|---|
-| 左右交换 | `Motion Control.c` | 摄像头旋转 180°，数组小列号侧=小车右、大列号侧=小车左。搜线后新增交换：`g_left_edge`=小车左(兜底187)、`g_right_edge`=小车右(兜底0)，`g_boundary_*`、`g_*_max_white_count` 同步交换。 |
-| 归线默认值 | `Scene_optimization_algorithm.c` | `BoundaryReturnLineRepair` 默认值随侧别调整：左=187、右=0。 |
-| 宽度筛选修正 | `Scene_optimization_algorithm.c` | `repair_cross_center` 赛道宽度改用绝对值，交换后不再恒真。 |
-| 坐标系文档 | `CONTEXT.md` | 新增「左右坐标约定」章节，写明数组与小车左右的关系及交换位置。 |
+| 停止行数 3→4 | `Scene_optimization_algorithm.c` | `SC_UPPER_STOP_VALID_ROWS` 3→4：只有上拐点的混合补线，向近车补线时遇到连续4行真实边界才停止。 |
+| 上位机同步 | `D:\MRS\host_computer\algorithms\mycar_algorithm.py` | `upper_cross_stop_valid_rows` 已同步为 4。 |
+
+---
+### 2026-07-31 | 左右坐标统一：搜线函数内部直接按小车视角输出
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 搜线内部镜像 | `General_algorithm.c` | `LongestWhiteColumnSearch` 不再输出数组坐标系。左最长白列从右→左扫（取数组大列号侧）、右最长白列从左→右扫（取数组小列号侧）；左边界=小车左=数组大列号侧，兜底 width-1(187)；右边界=小车右=数组小列号侧，兜底 0；有效判定改为 `left > right`。 |
+| 删除冗余交换 | `Motion Control.c` | 搜线后左右交换整段删除，`g_left_edge/g_right_edge/g_boundary_*/g_*_max_white_count` 直接就是小车视角。 |
+| 归线默认值 | `Scene_optimization_algorithm.c` | `BoundaryReturnLineRepair` 默认值对应小车视角：左=187、右=0。 |
+| 宽度筛选修正 | `Scene_optimization_algorithm.c` | `repair_cross_center` 赛道宽度改用绝对值。 |
+| 接口说明 | `General_algorithm.h` | `LongestWhiteColumnSearch` 声明处补充小车视角左右约定说明。 |
+| 上位机同步 | `D:\MRS\host_computer\algorithms\mycar_algorithm.py` | `_scan_edges()` 改为内部按小车视角镜像输出（左=数组大列号侧、右=数组小列号侧），`process()` 删除 `mcu_left = array_right` 交换；`_repair_center_by_fit` 宽度筛选改绝对值（与 MCU `sc_abs` 对齐）。 |
+| 上位机分析脚本 | `D:\MRS\host_computer\analyze_cross.py` / `analyze_frame167.py` | 同步删除搜线后的左右交换。 |
+| 坐标系文档 | `CONTEXT.md` | 约定：**所有"左/右"默认指小车实际左右**；小车左边界=图像数组右边（大列号侧）找出的边界；搜线内部已镜像，调用方无需再交换。 |
 
 
 | 改动 | 文件 | 详情 |

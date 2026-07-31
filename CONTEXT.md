@@ -77,22 +77,24 @@
 - 左右也镜像翻转
 
 ### 左右坐标约定（重要，勿忘）
-> 摄像头物理旋转 180° 后，**数组左右与小车实际左右相反**：
-> - **数组小列号侧（col 0 附近） = 小车右侧**
-> - **数组大列号侧（col 187 附近） = 小车左侧**
+> **本项目内所有"左/右"，默认指小车的实际左/右**（从车尾往车头看）。
+> - **小车左边界 = 图像数组右边（大列号侧，col 187 附近）找出的边界**
+> - **小车右边界 = 图像数组左边（小列号侧，col 0 附近）找出的边界**
 >
-> 搜线函数 `LongestWhiteColumnSearch` 输出的 left/right 是**数组坐标系**：
-> - `left_edge` = 数组小列号侧边界（小车右），找不到兜底 0
-> - `right_edge` = 数组大列号侧边界（小车左），找不到兜底 187
+> 摄像头物理旋转 180° 后，数组左右与小车实际左右相反：
+> - 数组大列号侧（col 187 附近） = 小车左侧
+> - 数组小列号侧（col 0 附近） = 小车右侧
 >
-> **`mc_image_process()` 搜线后已统一交换为小车视角**（`Motion Control.c`）：
-> - `g_left_edge` = 小车左边界（数组大列号侧），兜底 187
-> - `g_right_edge` = 小车右边界（数组小列号侧），兜底 0
-> - `g_boundary_left/right`、`g_left/right_max_white_count` 同步交换
-> - 中线 `(左+右)/2` 对称，不受交换影响
+> 搜线函数 `LongestWhiteColumnSearch`（[General_algorithm.c](file:///d:/MRS/project/summer/v3_修改引脚/v3/code/General_algorithm.c)）**内部已按小车视角镜像处理**：
+> - `left_edge` = 小车左边界（数组大列号侧），找不到兜底 width-1(187)
+> - `right_edge` = 小车右边界（数组小列号侧），找不到兜底 0
+> - 有效判定 `left > right`（小车视角：左=大列号、右=小列号）
 >
-> 依赖此约定：十字拐点 `Find*Corner`、补线 `run()`、归线 `BoundaryReturnLineRepair`（默认值 187/0）。
-> 上位机 `mycar_algorithm.py` 的 `process()` 里同样做了 `mcu_left = array_right` 交换，两边一致。
+> **调用方拿到的 left/right 就是小车实际左右，不需要再交换**（`mc_image_process` 中已删除原交换代码）。
+> 中线 `(左+右)/2` 对称，不受镜像影响。
+>
+> 依赖此约定：十字拐点 `Find*Corner`、补线 `run()`、归线 `BoundaryReturnLineRepair`（默认值 187/0）、`repair_cross_center` 宽度取绝对值。
+> 上位机 `mycar_algorithm.py` 的 `_scan_edges()` 同样在内部按小车视角镜像输出（已删除 `mcu_left = array_right` 交换），两边一致。
 
 ### 算力优化
 - 摄像头硬件裁剪为 70 行（`MT9V03X_H = 70`，原 120 行），节省 ~19KB RAM
