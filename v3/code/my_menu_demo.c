@@ -13,6 +13,7 @@
 #include "Motion Control.h"
 #include "motor.h"
 #include "flash.h"
+#include "sd_record.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -79,10 +80,12 @@ struct page auto_run_page = {0};
 struct page sd_card_page = {0};
 struct page sd_stable_page = {0};
 struct page sd_fast_page = {0};
+struct page record_run_page = {0};
 
 // ======================== SD 卡保存变量 ========================
 int16 demo = 0;
 int16 g_auto_run_switch = 0;
+int16 g_record_run_switch = 0;
 uint8 demo_sd_ready = 0;
 static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 
@@ -330,6 +333,9 @@ float disp_slope = 0.0f;
 char disp_road[8] = "STR";
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
+static char disp_record_frames[8] = "0";
+static char disp_record_sd[9] = "READY";
+static int16 g_record_last_switch = 0;
 
 // 刷新 Data 页面数据（main 循环中调用）
 void data_page_update(void)
@@ -356,6 +362,54 @@ void data_page_update(void)
     disp_gyro = status.gyro_z;
 }
 
+// 刷新Record Run页：这里只更新OLED绑定变量，写卡工作由sd_record模块完成。
+static void record_run_page_update(void)
+{
+    SDRecordStatus record;
+    MotionControlStatus motion;
+
+    SDRecord_Service();
+    SDRecord_GetStatus(&record);
+    MotionControl_GetStatus(&motion);
+
+    snprintf(disp_record_frames, sizeof(disp_record_frames), "%lu",
+             (unsigned long)record.frames);
+
+    if(record.state == SD_RECORD_STATE_REC)
+        strcpy(disp_record_sd, "REC");
+    else if(record.state == SD_RECORD_STATE_FULL)
+        strcpy(disp_record_sd, "FULL");
+    else if(record.state == SD_RECORD_STATE_LINE_LOST)
+        strcpy(disp_record_sd, "LOST");
+    else if(record.state == SD_RECORD_STATE_TIMEOUT)
+        strcpy(disp_record_sd, "TIMEOUT");
+    else if(record.state == SD_RECORD_STATE_ERROR)
+        strcpy(disp_record_sd, "ERROR");
+    else if(record.state == SD_RECORD_STATE_STOP)
+        strcpy(disp_record_sd, "STOP");
+    else
+        strcpy(disp_record_sd, "READY");
+
+    // 超时或丢线时Motion Control已自动停车，把页面开关同步为Off。
+    if(g_record_run_switch && motion.mode != MC_MODE_AUTO_RUN
+       && record.state != SD_RECORD_STATE_FULL)
+        g_record_run_switch = 0;
+
+    if(g_record_last_switch != g_record_run_switch)
+    {
+        g_record_last_switch = g_record_run_switch;
+        MenuRender(1);
+    }
+}
+
+void menu_dynamic_page_update(void)
+{
+    if(navigate[cntpage] == &record_run_page)
+        record_run_page_update();
+    else
+        data_page_update();
+}
+
 // ======================== 回调函数 ========================
 
 // 所有 OLED 参数共用一个入口：统一限幅并同步到 MotionControl 内部。
@@ -378,6 +432,36 @@ static void auto_run_operate(void) {
 }
 
 // 保存运动控制参数到 Flash
+// Record Run与Auto Run共用完全相同的巡线控制，只额外开启SD逐帧记录。
+static void record_run_operate(void)
+{
+    if(g_record_run_switch)
+    {
+        MotionControlStatus status;
+        MotionControl_GetStatus(&status);
+        if(status.auto_run_locked || SDRecord_Start() != 0)
+        {
+            g_record_run_switch = 0;
+            return;
+        }
+        MotionControl_SetMode(MC_MODE_AUTO_RUN);
+    }
+    else
+    {
+        MotionControl_Stop();
+        SDRecord_Stop();
+    }
+}
+
+void record_run_leave(void)
+{
+    MotionControl_Stop();
+    SDRecord_Stop();
+    SDRecord_Service();
+    g_record_run_switch = 0;
+    g_record_last_switch = 0;
+}
+
 void mc_param_save_callback(void)
 {
     mc_param_save_to_flash();
@@ -573,10 +657,18 @@ void menu_demo_init(void)
     // ---- SD参数版本：稳定/快速各自可读取或覆盖保存 ----
     add_subpage(&sd_card_page, " Stable", &sd_stable_page);
     add_subpage(&sd_card_page, " Fast", &sd_fast_page);
+    add_subpage(&sd_card_page, " Record Run", &record_run_page);
+    add_func(&sd_card_page, " Playback", SDRecord_Playback);
     add_func(&sd_stable_page, " Load", sd_stable_load);
     add_func(&sd_stable_page, " Save", sd_stable_save);
     add_func(&sd_fast_page, " Load", sd_fast_load);
     add_func(&sd_fast_page, " Save", sd_fast_save);
+
+    // ---- 训练记录页：3项，不滚动。Run On后运行逻辑与Auto Run一致。 ----
+    record_run_page.dymantic_page = 1;
+    add_switc(&record_run_page, "Run", &g_record_run_switch, record_run_operate);
+    add_text(&record_run_page, "Frames", disp_record_frames);
+    add_text(&record_run_page, "SD", disp_record_sd);
 
     // ---- 速度与寻线参数页（共6项，不产生滚动） ----
     add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);

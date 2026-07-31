@@ -412,8 +412,9 @@ static uint8 repair_cross_center(int16 startline, int16 endline)
     float d, b, a;
 
     for (row = 0; row < startline; row++) {
+        // 交换后 g_left=小车左(大列号)、g_right=小车右(小列号)，宽度取绝对值。
         if (g_boundary_left[row] && g_boundary_right[row]
-         && g_right_edge[row] - g_left_edge[row] < MC_IMAGE_W * 3 / 4) {
+         && sc_abs(g_right_edge[row] - g_left_edge[row]) < MC_IMAGE_W * 3 / 4) {
             float y = (float)row;
             float x = (float)(g_left_edge[row] + g_right_edge[row]) * 0.5f;
             sy += y; sx += x; syy += y * y; syx += y * x;
@@ -666,10 +667,12 @@ void BoundaryReturnLineRepair(void)
     uint8 left_returned;
     uint8 right_returned;
 
+    // 搜线结果已按小车视角交换：g_left_edge=小车左(数组大列号侧,兜底187)，
+    // g_right_edge=小车右(数组小列号侧,兜底0)，默认值参数随侧别对应。
     left_returned = return_edge_after_cutoff(
-        g_left_edge, g_boundary_left, 0, &left_cutoff);
+        g_left_edge, g_boundary_left, MC_IMAGE_W - 1, &left_cutoff);
     right_returned = return_edge_after_cutoff(
-        g_right_edge, g_boundary_right, MC_IMAGE_W - 1, &right_cutoff);
+        g_right_edge, g_boundary_right, 0, &right_cutoff);
 
     if (!left_returned && !right_returned) return;
 

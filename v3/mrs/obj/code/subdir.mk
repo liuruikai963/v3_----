@@ -15,7 +15,8 @@ D:/MRS/project/summer/v3_修改引脚/v3/code/menu.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/motor.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/my_menu_demo.c \
 D:/MRS/project/summer/v3_修改引脚/v3/code/my_sd_card.c \
-D:/MRS/project/summer/v3_修改引脚/v3/code/pid.c 
+D:/MRS/project/summer/v3_修改引脚/v3/code/pid.c \
+D:/MRS/project/summer/v3_修改引脚/v3/code/sd_record.c 
 
 OBJS += \
 ./code/General_algorithm.o \
@@ -28,7 +29,8 @@ OBJS += \
 ./code/motor.o \
 ./code/my_menu_demo.o \
 ./code/my_sd_card.o \
-./code/pid.o 
+./code/pid.o \
+./code/sd_record.o 
 
 C_DEPS += \
 ./code/General_algorithm.d \
@@ -41,7 +43,8 @@ C_DEPS += \
 ./code/motor.d \
 ./code/my_menu_demo.d \
 ./code/my_sd_card.d \
-./code/pid.d 
+./code/pid.d \
+./code/sd_record.d 
 
 
 # Each subdirectory must supply rules for building sources it contributes
@@ -76,6 +79,9 @@ code/my_sd_card.o: D:/MRS/project/summer/v3_修改引脚/v3/code/my_sd_card.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/pid.o: D:/MRS/project/summer/v3_修改引脚/v3/code/pid.c
+	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
+	@	@
+code/sd_record.o: D:/MRS/project/summer/v3_修改引脚/v3/code/sd_record.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\v3_修改引脚\Libraries\doc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_components" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Core" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Startup" -I"D:\MRS\project\summer\v3_修改引脚\v3\user\inc" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_common" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -I"D:\MRS\project\summer\v3_修改引脚\v3\code" -I"D:\MRS\project\summer\v3_修改引脚\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 

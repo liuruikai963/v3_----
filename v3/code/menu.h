@@ -64,12 +64,22 @@ struct page
 
 //菜单
 /********************************************My*****************************************************/
+
 #define MKEY_1       E1                      // up
 #define MKEY_2       E2                      // down
 #define MKEY_3       E5                      // add
 #define MKEY_4       E4                      // sub
 #define MKEY_5       E6                      // enter
 #define MKEY_6       E3                      // leave
+
+
+////裸片专用不要删除
+//#define MKEY_1       E6                      // K1 up
+//#define MKEY_2       E5                      // K2 down
+//#define MKEY_3       E4                      // K3 add
+//#define MKEY_4       E2                      // K4 sub
+//#define MKEY_5       E3                      // K5 enter
+//#define MKEY_6       C13                     // K6 leave
 //#define KEY_8       P33_13                       //other1
 //#define KEY_9       P33_12                       //other2
 //#define KEY_7       C3                        //喂狗flag

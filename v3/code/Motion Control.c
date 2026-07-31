@@ -22,6 +22,7 @@
 #include "General_algorithm.h"
 #include "motor.h"
 #include "Scene_optimization_algorithm.h"
+#include "sd_record.h"
 
 // ─────────── 模块内部运行参数 ───────────
 // 这些参数在 config.c / config.h 中有同名全局变量（加 g_mc_ 前缀）。
@@ -184,6 +185,29 @@ static void mc_image_process(void) {
                              &g_left_max_white_count,
                              &g_right_max_white_count);
 
+    // 摄像头物理旋转180°，数组左右与小车实际左右相反：
+    //   数组小列号侧(搜线的left) = 小车右侧
+    //   数组大列号侧(搜线的right) = 小车左侧
+    // 统一交换为小车视角：g_left_edge=小车左，g_right_edge=小车右。
+    // 中线对称不受影响；边界标志、最长白列计数同步交换保持一致。
+    {
+        int16  tmp_edge, tmp_count;
+        uint8  tmp_ok;
+        int16  row_i;
+        for (row_i = 0; row_i < MC_IMAGE_H; row_i++) {
+            tmp_edge            = g_left_edge[row_i];
+            g_left_edge[row_i]  = g_right_edge[row_i];
+            g_right_edge[row_i] = tmp_edge;
+
+            tmp_ok                    = g_boundary_left[row_i];
+            g_boundary_left[row_i]    = g_boundary_right[row_i];
+            g_boundary_right[row_i]   = tmp_ok;
+        }
+        tmp_count                = g_left_max_white_count;
+        g_left_max_white_count   = g_right_max_white_count;
+        g_right_max_white_count  = tmp_count;
+    }
+
     // 4) 场景补线：十字补线优先；非十字帧才判断直弯并执行普通归线
     FindCrossTurnPoint();
     cross_repaired = CrossLineRepair();
@@ -211,6 +235,7 @@ static void mc_image_process(void) {
         g_line_valid = (avg >= g_track_threshold);
     }
     if (!g_line_valid) {
+        SDRecord_NotifyControlStop(SD_RECORD_STOP_LINE_LOST);
         mc_clear_all_pd();
         return;
     }
@@ -438,6 +463,8 @@ void MotionControl_ProcessFrame(void) {
         DVP->CR0 &= ~0x01;
         mc_image_process();
         DVP->CR0 |= 0x01;
+        // DVP已恢复采集后再写SD，避免把写卡时间包含在摄像头关闭区间内。
+        SDRecord_OnProcessedFrame();
     }
 }
 
@@ -449,6 +476,8 @@ void MotionControl_ProcessFrame(void) {
  * 调用时机：TIM2_IRQHandler（定时器中断）。
  */
 void MotionControl_ControlTick(void) {
+    // 仅做5ms时间戳累加，不在中断内访问SD卡。
+    SDRecord_OnControlTick();
     // ── 仅 AUTO_RUN 和 MONITOR 模式下才进入控制计算 ──
     if (g_mode != MC_MODE_AUTO_RUN && g_mode != MC_MODE_MONITOR) return;
 
@@ -456,6 +485,7 @@ void MotionControl_ControlTick(void) {
     if (g_mode == MC_MODE_AUTO_RUN && g_auto_run_ticks_left > 0) {
         g_auto_run_ticks_left--;                           // 每滴答减 1
         if (g_auto_run_ticks_left == 0) {                  // 时间到
+            SDRecord_NotifyControlStop(SD_RECORD_STOP_TIMEOUT);
             g_auto_run_locked = 1;                         // 锁住巡线
             g_mode = MC_MODE_IDLE;                         // 回到待机
             g_motor_left = g_motor_right = 0;              // 清电机缓存

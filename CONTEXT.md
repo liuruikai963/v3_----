@@ -1,6 +1,6 @@
 # 项目对话上下文 —— 智能车巡线系统
 
-> 最后一次更新：2026-07-25
+> 最后一次更新：2026-07-31
 > **提示**：每次重大修改后请在本文件末尾追加记录（日期 + 改了什么 + 原因），便于后续追溯。
 
 > **【自动记录规则】** 每次对算法、控制逻辑、参数体系、硬件配置进行重大修改后，
@@ -9,6 +9,13 @@
 > CHANGES.md 按时间倒序排列（新 → 旧，顶部最新）。
 
 ---
+
+## 0. 当前待办
+
+- 已完成 MCU 的 `Record Run` 和 `Playback` 功能。
+- 后续需要在 `D:\MRS\host_computer` 增加 SD 训练记录串口接收、校验、保存和回放功能。
+- 详细协议及验收要求见 [`HOST_COMPUTER_SD_RECEIVER_TASK.md`](HOST_COMPUTER_SD_RECEIVER_TASK.md)。
+- 当前只建立任务文档，**尚未修改上位机**。
 
 ## 1. 硬件引脚布局
 
@@ -68,6 +75,24 @@
 - **row 0 = 离车最近**（车头前方）
 - **row 69 = 算法处理的最远处**
 - 左右也镜像翻转
+
+### 左右坐标约定（重要，勿忘）
+> 摄像头物理旋转 180° 后，**数组左右与小车实际左右相反**：
+> - **数组小列号侧（col 0 附近） = 小车右侧**
+> - **数组大列号侧（col 187 附近） = 小车左侧**
+>
+> 搜线函数 `LongestWhiteColumnSearch` 输出的 left/right 是**数组坐标系**：
+> - `left_edge` = 数组小列号侧边界（小车右），找不到兜底 0
+> - `right_edge` = 数组大列号侧边界（小车左），找不到兜底 187
+>
+> **`mc_image_process()` 搜线后已统一交换为小车视角**（`Motion Control.c`）：
+> - `g_left_edge` = 小车左边界（数组大列号侧），兜底 187
+> - `g_right_edge` = 小车右边界（数组小列号侧），兜底 0
+> - `g_boundary_left/right`、`g_left/right_max_white_count` 同步交换
+> - 中线 `(左+右)/2` 对称，不受交换影响
+>
+> 依赖此约定：十字拐点 `Find*Corner`、补线 `run()`、归线 `BoundaryReturnLineRepair`（默认值 187/0）。
+> 上位机 `mycar_algorithm.py` 的 `process()` 里同样做了 `mcu_left = array_right` 交换，两边一致。
 
 ### 算力优化
 - 摄像头硬件裁剪为 70 行（`MT9V03X_H = 70`，原 120 行），节省 ~19KB RAM

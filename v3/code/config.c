@@ -13,7 +13,7 @@ tag_IMU_T   imu660_data;
 uint8       imu_init_ok = 0;
 
 // 运动控制参数（默认值，首次上电或 Flash 参数版本不匹配时使用）
-int16  g_mc_straight_cruise_speed = 2700; // 直道巡航速度（10000=100%占空比）
+int16  g_mc_straight_cruise_speed = 2800; // 直道巡航速度（10000=100%占空比）
 int16  g_mc_curve_cruise_speed    = 1900; // 弯道巡航速度（10000=100%占空比）
 int16  g_mc_short_cruise_speed    = 2200; // 短直道巡航速度（暂同直道，后续独立调节）
 int16  g_mc_aim_row          = 50;   // 偏差计算行，OLED 使用 1~70

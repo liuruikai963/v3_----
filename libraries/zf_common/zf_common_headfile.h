@@ -137,7 +137,6 @@
 #include "config.h"
 #include "imu_calculate.h"
 #include "menu.h"
-#include "ano.h"
 #include "my_sd_card.h"
 #include "flash.h"
 #include "my_menu_demo.h"

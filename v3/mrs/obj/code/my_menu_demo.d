@@ -89,7 +89,6 @@ code/my_menu_demo.o: \
  D:\MRS\project\summer\v3_修改引脚\v3\code/config.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/imu_calculate.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/menu.h \
- D:\MRS\project\summer\v3_修改引脚\v3\code/ano.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/my_sd_card.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/flash.h \
  D:\MRS\project\summer\v3_修改引脚\v3\code/my_menu_demo.h \
@@ -100,7 +99,8 @@ code/my_menu_demo.o: \
  D:/MRS/project/summer/v3_修改引脚/v3/code/my_sd_card.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.h \
  D:/MRS/project/summer/v3_修改引脚/v3/code/motor.h \
- D:/MRS/project/summer/v3_修改引脚/v3/code/flash.h
+ D:/MRS/project/summer/v3_修改引脚/v3/code/flash.h \
+ D:/MRS/project/summer/v3_修改引脚/v3/code/sd_record.h
 
 D:/MRS/project/summer/v3_修改引脚/v3/code/my_menu_demo.h:
 
@@ -280,8 +280,6 @@ D:\MRS\project\summer\v3_修改引脚\v3\code/imu_calculate.h:
 
 D:\MRS\project\summer\v3_修改引脚\v3\code/menu.h:
 
-D:\MRS\project\summer\v3_修改引脚\v3\code/ano.h:
-
 D:\MRS\project\summer\v3_修改引脚\v3\code/my_sd_card.h:
 
 D:\MRS\project\summer\v3_修改引脚\v3\code/flash.h:
@@ -303,3 +301,5 @@ D:/MRS/project/summer/v3_修改引脚/v3/code/Motion\ Control.h:
 D:/MRS/project/summer/v3_修改引脚/v3/code/motor.h:
 
 D:/MRS/project/summer/v3_修改引脚/v3/code/flash.h:
+
+D:/MRS/project/summer/v3_修改引脚/v3/code/sd_record.h:

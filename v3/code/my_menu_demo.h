@@ -23,12 +23,16 @@ extern struct page auto_run_page;
 extern struct page sd_card_page;
 extern struct page sd_stable_page;
 extern struct page sd_fast_page;
+extern struct page record_run_page;
 extern int16 g_auto_run_switch;
+extern int16 g_record_run_switch;
 
 extern int16 demo;
 
 void menu_demo_init(void);
 void data_page_update(void);     // 刷新 Data 页的显示变量，main 循环中调用
+void menu_dynamic_page_update(void);
+void record_run_leave(void);
 void demo_load_from_sd(void);
 void demo_save_to_sd(void);
 void camera_start_display(void);

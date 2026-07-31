@@ -65,8 +65,6 @@ int main (void)
     debug_init();                                                               // Debug UART3: TX=B10, RX=B11
 
 
-    // UART4 初始化：电机数据上报到山外上位机 TX=B0 RX=B1
-    uart_init(UART_4, 115200, UART4_MAP1_TX_B0, UART4_MAP1_RX_B1);
 
 
     //oled初始化
@@ -95,6 +93,10 @@ int main (void)
     // 菜单初始化（OLED 按键菜单）
     menu_demo_init();
 
+//    printf("init ok");
+    uart_printf(UART_3, "init ok");
+//    uart_write_string(UART_3,(uint8 *)"abcdefg");
+//    printf("init ok");
     while(1)
     {
 
@@ -120,6 +122,10 @@ int main (void)
                 MotionControl_Stop();
                 g_auto_run_switch = 0;
             }
+            // 离开Record Run页时停止车辆，并把最终有效帧数写回记录头。
+            if (prev_page == &record_run_page && navigate[cntpage] != &record_run_page) {
+                record_run_leave();
+            }
             // 进入 Data 页面：静默计算电机值但不输出（车不动）
             if (prev_page != &data_page && navigate[cntpage] == &data_page) {
                 MotionControl_SetMode(MC_MODE_MONITOR);
@@ -133,7 +139,7 @@ int main (void)
         // 如果当前在动态页面，无按键时也刷新数据
         if(!key && navigate[cntpage] && navigate[cntpage]->dymantic_page)
         {
-            data_page_update();
+            menu_dynamic_page_update();
             MenuRender(0);
 
             // Keep processing camera frames while throttling OLED refresh.

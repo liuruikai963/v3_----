@@ -6,6 +6,26 @@
 > 记录顺序：新 → 旧（顶部最新）。
 
 ---
+### 2026-07-31 | 左右坐标统一：搜线结果交换为小车视角
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 左右交换 | `Motion Control.c` | 摄像头旋转 180°，数组小列号侧=小车右、大列号侧=小车左。搜线后新增交换：`g_left_edge`=小车左(兜底187)、`g_right_edge`=小车右(兜底0)，`g_boundary_*`、`g_*_max_white_count` 同步交换。 |
+| 归线默认值 | `Scene_optimization_algorithm.c` | `BoundaryReturnLineRepair` 默认值随侧别调整：左=187、右=0。 |
+| 宽度筛选修正 | `Scene_optimization_algorithm.c` | `repair_cross_center` 赛道宽度改用绝对值，交换后不再恒真。 |
+| 坐标系文档 | `CONTEXT.md` | 新增「左右坐标约定」章节，写明数组与小车左右的关系及交换位置。 |
+
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 二值图修正 | `sd_record.c` | 记录图像由“灰度非零”改为按每帧 Otsu 阈值打包，确保回放为真实黑白赛道。 |
+| 目标行记录 | `sd_record.c` | 使用运行数据原预留字节记录实际 `AimRow`，帧长度、偏移和协议版本保持不变。 |
+| 上位机接收器 | `D:\MRS\host_computer\sd_record_protocol.py` / `sd_record_window.py` | 新增 UART3 640000 接收、断包累计、头/帧 CRC32 校验、原始数据及 BMP/CSV/JSON 存档。 |
+| 上位机入口 | `D:\MRS\host_computer\main.py` | 主界面新增“SD 记录回放”入口，支持逐帧播放、180°显示、边界/中线/目标行及控制数据同步展示。 |
+| 回放波特率 | `sd_record.h` / 上位机接收窗口 | UART3 回放恢复为 640000；完成串口同步修复后使用高速传输，满 2000 帧理论上传约 1 分钟。 |
+| 串口同步修复 | `D:\MRS\host_computer\sd_record_window.py` | 串口实际打开后才允许 MCU Playback；清除旧缓存并自动搜索、校验 `SRUN`；修复后台异常信息未显示的问题。 |
+| 回放闪退修复 | `D:\MRS\host_computer\sd_record_window.py` | 修复帧滑块与加载函数互相触发造成的递归；已用真实 128 帧记录验证首帧渲染和下一帧切换。 |
+
 ### 2026-07-27 | PWM 精度升级：全部 ×100 统一为 0~10000 范围
 
 | 改动 | 文件 | 详情 |
