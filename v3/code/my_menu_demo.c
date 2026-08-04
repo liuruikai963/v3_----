@@ -26,6 +26,7 @@
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
 #define SD_PROFILE_OTHER_OFFSET  4u      // 其他版使用倒数第4扇区
 #define SD_PROFILE_MAX_OFFSET    5u      // 极致版使用倒数第5扇区
+#define SD_PROFILE_UART_BAUD     460800u // 参数串口发送波特率（与回放一致），上位机按此接收
 #define MOTOR_TEST_SPEED    1500
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
@@ -356,6 +357,136 @@ static void sd_max_load(void)
 static void sd_max_save(void)
 {
     sd_profile_show_result("Max", "Save", sd_profile_save(SD_PROFILE_MAX));
+}
+
+/*
+ * 把 float 按两位小数写入字符串。
+ * 不用 printf 的 %f，避免嵌入式工具链不支持浮点格式化。
+ */
+static void fmt_float2(char *out, float value)
+{
+    int16 ip;
+    int16 fp;
+    char sign = 0;
+
+    if(value < 0.0f) { sign = 1; value = -value; }
+    ip = (int16)value;
+    fp = (int16)((value - (float)ip) * 100.0f + 0.5f);
+    if(fp >= 100) { fp -= 100; ip++; }
+
+    if(sign)
+        sprintf(out, "-%d.%02d", ip, fp);
+    else
+        sprintf(out, "%d.%02d", ip, fp);
+}
+
+/*
+ * sd_profile_send —— 把指定槽位存在 SD 卡上的参数通过 UART3 发给上位机。
+ *
+ * 文本协议（每行以 \r\n 结尾）：
+ *   正常：===PROFILE:<label>=== 开头 → 每行 key=value → ===END=== 结束
+ *   失败：===PROFILE:<label>:NO DATA===
+ * 波特率 SD_PROFILE_UART_BAUD。末字节发送完成后再调用 debug_init() 恢复调试串口，
+ * 防止重初始化 UART3 截断协议包尾的换行。
+ * 只读取并发送，不修改任何运行参数。
+ */
+static void sd_profile_wait_uart_tx_complete(void)
+{
+    /* uart_printf() 仅保证最后一个字节写入数据寄存器；这里等待其真正发出。 */
+    while((((USART_TypeDef *)uart_index[UART_3])->STATR & USART_FLAG_TC) == 0)
+    {
+    }
+}
+
+static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
+{
+    uint32 sector;
+    SDProfilePayload loaded;
+    char tmp[16];
+    uint8 ok = 0;
+
+    uart_rx_interrupt(UART_3, 0);
+    uart_init(UART_3, SD_PROFILE_UART_BAUD,
+              UART3_MAP0_TX_B10, UART3_MAP0_RX_B11);
+
+    IWDG_ReloadCounter();
+    if(sd_profile_get_sector(slot, &sector)
+       && sd_read_sector(demo_sd_buf, sector, 1) == 0
+       && sd_profile_decode(&loaded))
+    {
+        uart_printf(UART_3, "===PROFILE:%s===\r\n", label);
+        uart_printf(UART_3, "straight_cruise=%d\r\n", loaded.straight_cruise);
+        uart_printf(UART_3, "curve_cruise=%d\r\n", loaded.curve_cruise);
+        uart_printf(UART_3, "short_cruise=%d\r\n", loaded.short_cruise);
+        uart_printf(UART_3, "aim_row=%d\r\n", loaded.aim_row);
+        uart_printf(UART_3, "steer_deadzone=%d\r\n", loaded.steer_deadzone);
+        uart_printf(UART_3, "auto_run_timeout=%d\r\n", loaded.auto_run_timeout);
+        uart_printf(UART_3, "gyro_kd=%d\r\n", loaded.gyro_kd);
+        uart_printf(UART_3, "inner_min_speed=%d\r\n", loaded.inner_min_speed);
+        uart_printf(UART_3, "track_threshold=%d\r\n", loaded.track_threshold);
+
+        fmt_float2(tmp, loaded.dev_lpf_alpha);
+        uart_printf(UART_3, "dev_lpf_alpha=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.short_threshold);
+        uart_printf(UART_3, "short_threshold=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.curve_threshold);
+        uart_printf(UART_3, "curve_threshold=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.straight_kp);
+        uart_printf(UART_3, "straight_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.straight_kd);
+        uart_printf(UART_3, "straight_kd=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.straight_alpha);
+        uart_printf(UART_3, "straight_alpha=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.straight_max_out);
+        uart_printf(UART_3, "straight_max_out=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.short_kp);
+        uart_printf(UART_3, "short_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.short_kd);
+        uart_printf(UART_3, "short_kd=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.short_alpha);
+        uart_printf(UART_3, "short_alpha=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.short_max_out);
+        uart_printf(UART_3, "short_max_out=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.curve_kp);
+        uart_printf(UART_3, "curve_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.curve_kd);
+        uart_printf(UART_3, "curve_kd=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.curve_alpha);
+        uart_printf(UART_3, "curve_alpha=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.curve_max_out);
+        uart_printf(UART_3, "curve_max_out=%s\r\n", tmp);
+        uart_printf(UART_3, "===END===\r\n");
+        ok = 1;
+    }
+    else
+    {
+        uart_printf(UART_3, "===PROFILE:%s:NO DATA===\r\n", label);
+    }
+    IWDG_ReloadCounter();
+
+    sd_profile_wait_uart_tx_complete();
+    debug_init();
+    return ok;
+}
+
+static void sd_stable_send(void)
+{
+    sd_profile_show_result("Stable", "Send", sd_profile_send(SD_PROFILE_STABLE, "stable data"));
+}
+
+static void sd_fast_send(void)
+{
+    sd_profile_show_result("Fast", "Send", sd_profile_send(SD_PROFILE_FAST, "fast data"));
+}
+
+static void sd_max_send(void)
+{
+    sd_profile_show_result("Max", "Send", sd_profile_send(SD_PROFILE_MAX, "max data"));
+}
+
+static void sd_other_send(void)
+{
+    sd_profile_show_result("Other", "Send", sd_profile_send(SD_PROFILE_OTHER, "other data"));
 }
 
 // ======================== 数据页显示变量 ========================
@@ -697,12 +828,16 @@ void menu_demo_init(void)
     add_func(&sd_card_page, " Playback", SDRecord_Playback);
     add_func(&sd_stable_page, " Load", sd_stable_load);
     add_func(&sd_stable_page, " Save", sd_stable_save);
+    add_func(&sd_stable_page, " Send", sd_stable_send);
     add_func(&sd_fast_page, " Load", sd_fast_load);
     add_func(&sd_fast_page, " Save", sd_fast_save);
+    add_func(&sd_fast_page, " Send", sd_fast_send);
     add_func(&sd_max_page, " Load", sd_max_load);
     add_func(&sd_max_page, " Save", sd_max_save);
+    add_func(&sd_max_page, " Send", sd_max_send);
     add_func(&sd_other_page, " Load", sd_other_load);
     add_func(&sd_other_page, " Save", sd_other_save);
+    add_func(&sd_other_page, " Send", sd_other_send);
 
     // ---- 训练记录页：3项，不滚动。Run On后运行逻辑与Auto Run一致。 ----
     record_run_page.dymantic_page = 1;
