@@ -6,6 +6,74 @@
 > 记录顺序：新 → 旧（顶部最新）。
 
 ---
+### 2026-07-31 | 内部静态默认值与 config.c 对齐
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 同步默认值 | `Motion Control.c` | 内部静态变量与 config.c 对齐：直道2800/短直2200/弯道1900、AimRow 35→31、TrackTH 170→150、DeadZone 5→2、DevAlpha 0.4→1.0（阈值/GyroKd 已同步过）。 |
+
+---
+### 2026-07-31 | GyroKd 默认值 2 → 6
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认值 | `config.c` / `Motion Control.c` | `g_mc_gyro_kd` 2→6，内部 `g_gyro_kd` 3→6（统一）。 |
+| 生效方式 | — | 若 Flash 有旧参数，Drive 页直接调 GyroKd 到 6 后 Save。 |
+
+---
+### 2026-07-31 | 陀螺仪滤波删除：Z轴角速度直接用原始值
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 删除低通滤波 | `Motion Control.c` | `g_gyro_z` 不再做一阶低通（原 α=0.5），直接取 `imu660_data.gyro_z` 原始值，响应更快。 |
+| 删除宏 | `Motion Control.h` | 删除 `MC_GYRO_LPF_ALPHA`。 |
+
+---
+### 2026-07-31 | 道路类型阈值调整为 0.4 / 0.9
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认阈值 | `config.c` | `g_mc_short_threshold` 0.45→0.4，`g_mc_curve_threshold` 保持 0.9。分类：\|slope\|<0.4 直道；0.4≤\|slope\|<0.9 短直道；≥0.9 弯道。 |
+| 内部默认值统一 | `Motion Control.c` | 内部 `g_short_threshold`/`g_curve_threshold` 默认值 0.15/0.55 → 0.4/0.9（与 config 一致，运行时本就由 ApplyParams 覆盖）。 |
+| 生效方式 | — | 若 Flash 有旧参数，可在 OLED Drive 页直接调 ShortTH/CurveTH 到 0.4/0.9 后 Save。 |
+
+---
+### 2026-07-31 | OLED 新增 ShortTH 阈值调节
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增菜单项 | `my_menu_demo.c` | Drive 页新增 `ShortTH`（g_mc_short_threshold），与 `CurveTH` 步长/格式一致（0.05，显示 0.00 格式）。页面 6→7 项，仍不超过每屏 8 行。 |
+| 当前阈值 | `config.c` | short=0.45、curve=0.9：\|slope\|<0.45 直道；0.45≤\|slope\|<0.9 短直道；≥0.9 弯道。 |
+
+---
+### 2026-07-31 | 十字不再强制直道：斜率统一决定道路类型
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 拟合时机调整 | `Motion Control.c` | 斜率拟合从"非十字分支"移到十字补线之后统一执行：十字帧用补线后的中线、非十字帧用归线前真实中线。 |
+| 删除强制直道 | `Motion Control.c` | 十字补线成功不再 `mc_force_road_type(直道)`，道路类型统一按斜率分类。 |
+| 每帧立即切换 | `Motion Control.c` | 删除 `mc_update_road_type` 连续3帧确认，改为每帧 `mc_force_road_type` 立即切换（类型变化时清 PD 历史）。 |
+| 清理宏 | `Motion Control.h` | 删除 `MC_ROAD_CONFIRM_FRAMES`（不再需要）。 |
+| 文档 | `CONTEXT.md` | 更新"弯道判定"为当前三道路类型 + 斜率分类机制。 |
+
+---
+### 2026-07-31 | 清理废弃的"正向找下拐点"函数
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 删除旧函数 | `Scene_optimization_algorithm.c` / `.h` | 删除 `FindLeftDownCorner`、`FindRightDownCorner` 及声明（新流程用 FromUp 反向搜索，不再被调用）。 |
+| 上位机同步 | `D:\MRS\host_computer\algorithms\mycar_algorithm.py` | 删除 `_find_left_down`、`_find_right_down`。 |
+| 回归验证 | — | 537 帧测试：十字触发 112 帧正常；发现 16 帧十字补线左右边界轻微交叉（≤5像素），与本次清理无关，源自拐点搜索改序后的触发增多。 |
+
+---
+### 2026-07-31 | 删除 sc_guai 弯道保护
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 删除弯道保护 | `Scene_optimization_algorithm.c` | 删除 `SetCurveMode()` 函数、`sc_guai` 变量，四拐点/混合补线触发条件去掉 `!sc_guai`（原接口无调用方，恒为 0，行为不变）。 |
+| 删除接口 | `Scene_optimization_algorithm.h` | 删除 `SetCurveMode` 声明。 |
+
+---
 ### 2026-07-31 | 单上拐点补线停止条件：连续3行 → 4行
 
 | 改动 | 文件 | 详情 |

@@ -21,11 +21,10 @@
 #define MC_IMAGE_H           (MT9V03X_H)
 
 // ─────────── 人工调节参数（修改后需重新编译） ───────────
-#define MC_MOTOR_LIMIT       (6500)  // 电机最终输出上限（10000=100%占空比）
+#define MC_MOTOR_LIMIT       (7000)  // 电机正转上限（10000=100%占空比）
+// 内侧轮速度下限已改为运行时参数 g_mc_inner_min_speed：负=允许反转，正=最低正转（OLED 可调，不存 Flash/SD）
 #define MC_OUT_TRACK_ROWS     (3)     // 出线检测使用的近车行数
-#define MC_GYRO_LPF_ALPHA     (0.5f)  // 陀螺仪低通：新值0.5 + 旧值0.5
 #define MC_ROAD_MIN_FIT_POINTS (5)    // 最小二乘拟合至少需要5个中线点
-#define MC_ROAD_CONFIRM_FRAMES (3)    // 连续3帧满足才切换直道/弯道
 
 // 工作模式统一由 MotionControl_SetMode() 切换。
 typedef enum

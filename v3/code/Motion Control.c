@@ -9,7 +9,7 @@
  *   1. 运动控制模式（MotionControlMode）统一由外部调用 SetMode 切换。
  *      模块内部根据当前模式决定处理哪些环节、是否下发电机。
  *
- *   2. 图像处理（3×3 滤波、大津法、最长白列搜线）已提取到
+ *   2. 图像处理（原图、大津法、最长白列搜线）已提取到
  *      General_algorithm.c，Motion Control.c 只负责调用和编排。
  *
  *   3. 真实中线经最小二乘拟合后区分直道/弯道，分别使用独立 Cruise 和 PD。
@@ -27,16 +27,17 @@
 // ─────────── 模块内部运行参数 ───────────
 // 这些参数在 config.c / config.h 中有同名全局变量（加 g_mc_ 前缀）。
 // 上电时从 Flash 加载 → ApplyParams() 同步到此处。
-static int16   g_straight_cruise_speed = 3000; // 直道巡航速度
-static int16   g_short_cruise_speed = 3000;    // 短直道巡航速度
-static int16   g_curve_cruise_speed = 1500;    // 弯道巡航速度
-static int16   g_aim_row      = 35;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
-static uint8   g_track_threshold = 170;// 出线检测灰度平均值阈值
-static int16   g_steer_deadzone = 5;   // 转向死区（偏差绝对值 < 此值不转）
-static float   g_dev_lpf_alpha = 0.4f; // 偏差低通滤波系数（新数据权重）
-static float   g_short_threshold = 0.15f;// |Slope| < 此为纯直道
-static float   g_curve_threshold = 0.55f; // |Slope| ≥ 此为弯道
-static int16   g_gyro_kd = 3;            // Z轴角速度阻尼系数
+static int16   g_straight_cruise_speed = 2800; // 直道巡航速度
+static int16   g_short_cruise_speed = 2200;    // 短直道巡航速度
+static int16   g_curve_cruise_speed = 1900;    // 弯道巡航速度
+static int16   g_aim_row      = 31;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
+static uint8   g_track_threshold = 150;// 出线检测灰度平均值阈值
+static int16   g_steer_deadzone = 2;   // 转向死区（偏差绝对值 < 此值不转）
+static float   g_dev_lpf_alpha = 1.0f; // 偏差低通滤波系数（新数据权重）
+static float   g_short_threshold = 0.4f; // |Slope| < 此为纯直道
+static float   g_curve_threshold = 0.9f; // |Slope| ≥ 此为弯道
+static int16   g_gyro_kd = 6;            // Z轴角速度阻尼系数
+static int16   g_inner_min_speed = 0;    // 内侧轮速度下限：负=允许反转幅度，正=最低正转（OLED可调）
 
 // ─────────── 图像边缘与中线（公开给 Scene 模块读取）───────────
 int16 g_left_edge[MC_IMAGE_H];
@@ -104,8 +105,8 @@ static void mc_clear_all_pd(void) {
 }
 
 /*
- * 立即切换道路类型。十字补线成功时调用本函数强制进入直道，
- * 不等待普通道路识别的连续3帧确认。
+ * 立即切换道路类型（每帧按斜率调用）。
+ * 类型变化时清空旧道路 PD 的 D 项历史，避免切换瞬间电机突变。
  */
 static void mc_force_road_type(MotionRoadType road_type) {
     if (road_type != g_road_type) {
@@ -117,28 +118,7 @@ static void mc_force_road_type(MotionRoadType road_type) {
     g_road_candidate_frames = 0;
 }
 
-/*
- * 普通帧道路状态确认：连续 MC_ROAD_CONFIRM_FRAMES 帧都指向新状态才切换。
- */
-static void mc_update_road_type(MotionRoadType road_type) {
-    if (road_type == g_road_type) {
-        g_road_candidate = g_road_type;
-        g_road_candidate_frames = 0;
-        return;
-    }
-
-    if (road_type != g_road_candidate) {
-        g_road_candidate = road_type;
-        g_road_candidate_frames = 1;
-    } else if (g_road_candidate_frames < MC_ROAD_CONFIRM_FRAMES) {
-        g_road_candidate_frames++;
-    }
-
-    if (g_road_candidate_frames >= MC_ROAD_CONFIRM_FRAMES)
-        mc_force_road_type(road_type);
-}
-
-// 拟合点不足时保留当前道路与Slope，但中断“连续3帧”计数。
+// 拟合点不足时保留当前道路与Slope。
 static void mc_cancel_road_candidate(void) {
     g_road_candidate = g_road_type;
     g_road_candidate_frames = 0;
@@ -151,8 +131,8 @@ static void mc_cancel_road_candidate(void) {
  * 输入：mt9v03x_image（摄像头原始帧，70×188）
  * 输出：g_deviation、g_road_type、g_pd_output
  *
- * 流水线：3×3 均值滤波 → Otsu 大津阈值 → 最长白列搜线 → 出线判定
- *       → 偏差计算 → 偏差低通滤波 → 死区处理 → PD 计算
+ * 流水线：原图复制 → Otsu 大津阈值 → 最长白列搜线 → 出线判定
+ *       → 偏差计算（无滤波）→ 死区处理 → PD 计算
  *
  * 偏差符号约定：
  *   正数 = 车偏左（中线在屏幕右侧）
@@ -166,10 +146,11 @@ static void mc_image_process(void) {
     uint8 fit_valid = 0;
     uint8 cross_repaired;
 
-    // 1) 3×3 均值滤波 — 去噪
-    AverageFilter3x3(&mt9v03x_image[0][0],
-                     &g_processed_image[0][0],
-                     MC_IMAGE_W, MC_IMAGE_H);
+    // 1) 按需求不使用空间滤波，逐像素复制摄像头原图。
+    //    保留独立缓存，避免后续显示/记录与DVP写入互相影响。
+    for (row = 0; row < MC_IMAGE_H; row++)
+        for (col = 0; col < MC_IMAGE_W; col++)
+            g_processed_image[row][col] = mt9v03x_image[row][col];
 
     // 2) 大津法 — 自适应二值化阈值
     g_otsu_threshold = OtsuMethod(&g_processed_image[0][0],
@@ -189,18 +170,21 @@ static void mc_image_process(void) {
     // 搜线函数 LongestWhiteColumnSearch 已在内部直接按小车视角输出，
     // 无需再交换：g_left_edge=小车左(数组大列号侧)、g_right_edge=小车右(数组小列号侧)。
 
-    // 4) 场景补线：十字补线优先；非十字帧才判断直弯并执行普通归线
+    // 4) 十字补线（数据修复层）：把丢线缺口补成普通边界/中线
     FindCrossTurnPoint();
     cross_repaired = CrossLineRepair();
-    if (!cross_repaired) {
-        // 只拟合到左右最长白列中较短的一侧顶部，使用归线前的真实中线。
-        fit_count = g_left_max_white_count < g_right_max_white_count
-                  ? g_left_max_white_count : g_right_max_white_count;
-        if (fit_count > MC_IMAGE_H) fit_count = MC_IMAGE_H;
-        if (fit_count >= MC_ROAD_MIN_FIT_POINTS)
-            fit_valid = LeastSquaresFit(
-                g_center_line, (uint8)fit_count, &fit_slope);
 
+    // 4.5) 斜率拟合：十字帧用补线后的中线，非十字帧用归线前的真实中线。
+    //      只拟合到左右最长白列中较短的一侧顶部，避免远处丢线污染斜率。
+    fit_count = g_left_max_white_count < g_right_max_white_count
+              ? g_left_max_white_count : g_right_max_white_count;
+    if (fit_count > MC_IMAGE_H) fit_count = MC_IMAGE_H;
+    if (fit_count >= MC_ROAD_MIN_FIT_POINTS)
+        fit_valid = LeastSquaresFit(
+            g_center_line, (uint8)fit_count, &fit_slope);
+
+    // 非十字帧：普通弯道归线（十字帧已补线，跳过）
+    if (!cross_repaired) {
         BoundaryReturnLineRepair();
     }
 
@@ -221,22 +205,20 @@ static void mc_image_process(void) {
         return;
     }
 
-    // 6) 更新道路类型。十字直接按直道；普通帧用Slope连续3帧确认。
+    // 6) 更新道路类型：十字与非十字统一按斜率每帧立即切换，不再强制直道。
     //    |slope| < short_threshold   → 纯直道
     //    short_threshold ≤ |slope| < curve_threshold → 短直道
     //    |slope| ≥ curve_threshold   → 弯道
     g_cross_active = cross_repaired;
-    if (cross_repaired) {
-        mc_force_road_type(MC_ROAD_STRAIGHT);
-    } else if (fit_valid) {
+    if (fit_valid) {
         float abs_slope = abs_float(fit_slope);
         g_road_slope = fit_slope;
         if (abs_slope < g_short_threshold)
-            mc_update_road_type(MC_ROAD_STRAIGHT);
+            mc_force_road_type(MC_ROAD_STRAIGHT);
         else if (abs_slope < g_curve_threshold)
-            mc_update_road_type(MC_ROAD_SHORT_STRAIGHT);
+            mc_force_road_type(MC_ROAD_SHORT_STRAIGHT);
         else
-            mc_update_road_type(MC_ROAD_CURVE);
+            mc_force_road_type(MC_ROAD_CURVE);
     } else {
         mc_cancel_road_candidate();
     }
@@ -247,7 +229,7 @@ static void mc_image_process(void) {
     if (dev_row < MC_IMAGE_H)
         g_raw_deviation = (int16)(MC_IMAGE_W / 2 - g_center_line[dev_row]);
 
-    // 8) 偏差低通滤波（OLED 可调 DevAlpha）
+    // 8) DevAlpha=1.0 时完全使用本帧偏差，不做低通滤波。
     g_deviation = (int16)(g_deviation * (1.0f - g_dev_lpf_alpha)
                         + g_raw_deviation * g_dev_lpf_alpha);
 
@@ -286,9 +268,8 @@ static void mc_imu_read(void) {
     g_pitch = imu660_data.pitch;
     g_yaw   = imu660_data.yaw;
 
-    // 一阶低通滤波：新值0.5 + 旧值0.5，避免噪声直接形成PWM抖动。
-    g_gyro_z = MC_GYRO_LPF_ALPHA * imu660_data.gyro_z
-             + (1.0f - MC_GYRO_LPF_ALPHA) * g_gyro_z;
+    // 不使用滤波，一直用最新原始 Z 轴角速度（响应快，噪声由 GyroKd 与死区兜底）。
+    g_gyro_z = imu660_data.gyro_z;
 
     /*
      * 实测：向右转 gyro_z>0，向左转 gyro_z<0。
@@ -362,9 +343,11 @@ static void mc_steering_control(void) {
 
     left = (int16)left_value;
     right = (int16)right_value;
-    // ── 最终限幅保护（防溢出） ──
-    left  = clamp_i16(left,  -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
-    right = clamp_i16(right, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
+    // ── 最终限幅保护（防溢出）：内侧轮按 g_inner_min_speed 限幅 ──
+    //  g_inner_min_speed 为负 = 允许内侧轮反转的最大幅度（如 -800），
+    //  为正 = 最低正转速度（如 500）。OLED 可调，范围 -3000~7000。
+    left  = clamp_i16(left,  g_inner_min_speed, MC_MOTOR_LIMIT);
+    right = clamp_i16(right, g_inner_min_speed, MC_MOTOR_LIMIT);
 
     // ── 保存到全局缓存 ──
     g_motor_left  = left;
@@ -610,6 +593,9 @@ void MotionControl_ApplyParams(void) {
 
     g_mc_gyro_kd = clamp_i16(g_mc_gyro_kd, 0, 30);
     g_gyro_kd = g_mc_gyro_kd;
+
+    g_mc_inner_min_speed = clamp_i16(g_mc_inner_min_speed, -3000, MC_MOTOR_LIMIT);
+    g_inner_min_speed = g_mc_inner_min_speed;
 
     // Kp/Kd范围0~500，Alpha范围0~1，MaxOut范围0~10000。
     if (g_straight_pd.fKp < 0.0f) g_straight_pd.fKp = 0.0f;

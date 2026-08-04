@@ -43,34 +43,34 @@ endif
 
 # Add inputs and outputs from these tool invocations to the build variables 
 SECONDARY_FLASH += \
-v3.hex \
+luopian.hex \
 
 SECONDARY_LIST += \
-v3.lst \
+luopian.lst \
 
 SECONDARY_SIZE += \
-v3.siz \
+luopian.siz \
 
 
 # 所有目标
-all: v3.elf secondary-outputs
+all: luopian.elf secondary-outputs
 
 # 工具调用
-v3.elf: $(OBJS) $(USER_OBJS)
-	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -T "D:\MRS\project\summer\v3_修改引脚\libraries\sdk\Ld\Link.ld" -nostartfiles -Xlinker --gc-sections -L"../" -L"D:\MRS\project\summer\v3_修改引脚\libraries\zf_device" -Wl,-Map,"v3.map" --specs=nano.specs -u _printf_float --specs=nosys.specs -Wl,--print-memory-usage -o "v3.elf" $(OBJS) $(USER_OBJS) $(LIBS)
+luopian.elf: $(OBJS) $(USER_OBJS)
+	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -T "D:\MRS\project\summer\裸片\libraries\sdk\Ld\Link.ld" -nostartfiles -Xlinker --gc-sections -L"../" -L"D:\MRS\project\summer\裸片\libraries\zf_device" -Wl,-Map,"luopian.map" --specs=nano.specs -u _printf_float --specs=nosys.specs -Wl,--print-memory-usage -o "luopian.elf" $(OBJS) $(USER_OBJS) $(LIBS)
 	@	@
-v3.hex: v3.elf
-	@	riscv-none-embed-objcopy -O ihex "v3.elf"  "v3.hex"
+luopian.hex: luopian.elf
+	@	riscv-none-embed-objcopy -O ihex "luopian.elf"  "luopian.hex"
 	@	@
-v3.lst: v3.elf
-	@	riscv-none-embed-objdump --source --all-headers --demangle --line-numbers --wide "v3.elf" > "v3.lst"
+luopian.lst: luopian.elf
+	@	riscv-none-embed-objdump --source --all-headers --demangle --line-numbers --wide "luopian.elf" > "luopian.lst"
 	@	@
-v3.siz: v3.elf
-	@	riscv-none-embed-size --format=berkeley "v3.elf"
+luopian.siz: luopian.elf
+	@	riscv-none-embed-size --format=berkeley "luopian.elf"
 	@	@
 # 其他目标
 clean:
-	-$(RM) $(ASM_UPPER_DEPS)$(OBJS)$(SECONDARY_FLASH)$(SECONDARY_LIST)$(SECONDARY_SIZE)$(ASM_DEPS)$(S_DEPS)$(S_UPPER_DEPS)$(C_DEPS) v3.elf
+	-$(RM) $(ASM_UPPER_DEPS)$(OBJS)$(SECONDARY_FLASH)$(SECONDARY_LIST)$(SECONDARY_SIZE)$(ASM_DEPS)$(S_DEPS)$(S_UPPER_DEPS)$(C_DEPS) luopian.elf
 	-@
 secondary-outputs: $(SECONDARY_FLASH) $(SECONDARY_LIST) $(SECONDARY_SIZE)
 

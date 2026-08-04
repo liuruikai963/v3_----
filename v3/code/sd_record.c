@@ -25,17 +25,17 @@
 #include <string.h>
 #include <stdio.h>
 
-#define RECORD_HEADER_MAGIC       (0x4E555253u)  /* little-endian bytes: "SRUN" */
-#define RECORD_FRAME_MAGIC        (0x454D5246u)  /* little-endian bytes: "FRME" */
+#define RECORD_HEADER_MAGIC       (0x4E555253u)  /* 记录头魔数（小端字节序，即字符串 "SRUN"） */
+#define RECORD_FRAME_MAGIC        (0x454D5246u)  /* 单帧魔数（小端字节序，即字符串 "FRME"） */
 #define RECORD_VERSION            (0x0001u)
-#define RECORD_HEADER_CRC_OFFSET  (SD_BLOCK_SIZE - 4u)
-#define RECORD_FRAME_BYTES        (SD_RECORD_FRAME_SECTORS * SD_BLOCK_SIZE)
-#define RECORD_FRAME_CRC_OFFSET   (RECORD_FRAME_BYTES - 4u)
-#define RECORD_FRAME_HEADER_SIZE  (40u)
-#define RECORD_IMAGE_BYTES        ((SD_RECORD_IMAGE_W * SD_RECORD_IMAGE_H + 7u) / 8u)
-#define RECORD_LINE_BYTES         (SD_RECORD_IMAGE_H * 3u)
-#define RECORD_RUNTIME_BYTES      (32u)
-#define RECORD_RUNTIME_OFFSET     (RECORD_FRAME_HEADER_SIZE + RECORD_IMAGE_BYTES + RECORD_LINE_BYTES)
+#define RECORD_HEADER_CRC_OFFSET  (SD_BLOCK_SIZE - 4u)              /* 记录头 CRC 存放在扇区最后 4 字节 */
+#define RECORD_FRAME_BYTES        (SD_RECORD_FRAME_SECTORS * SD_BLOCK_SIZE)  /* 单帧总字节数（5×512） */
+#define RECORD_FRAME_CRC_OFFSET   (RECORD_FRAME_BYTES - 4u)         /* 每帧 CRC 存放在帧数据最后 4 字节 */
+#define RECORD_FRAME_HEADER_SIZE  (40u)     /* 每帧固定帧头长度（字节） */
+#define RECORD_IMAGE_BYTES        ((SD_RECORD_IMAGE_W * SD_RECORD_IMAGE_H + 7u) / 8u)  /* 二值图按位打包后的字节数 */
+#define RECORD_LINE_BYTES         (SD_RECORD_IMAGE_H * 3u)          /* 左边界+右边界+中线，每行各占 1 字节 */
+#define RECORD_RUNTIME_BYTES      (32u)     /* 帧内运行数据区长度 */
+#define RECORD_RUNTIME_OFFSET     (RECORD_FRAME_HEADER_SIZE + RECORD_IMAGE_BYTES + RECORD_LINE_BYTES)  /* 运行数据区相对帧首的偏移 */
 
 _Static_assert(SD_RECORD_IMAGE_W == MC_IMAGE_W, "SD record width must match camera");
 _Static_assert(SD_RECORD_IMAGE_H == MC_IMAGE_H, "SD record height must match camera");
@@ -51,17 +51,20 @@ static volatile uint8 g_stop_pending;
 static volatile SDRecordStopReason g_stop_reason;
 static SDRecordState g_record_state = SD_RECORD_STATE_READY;
 
+/** 小端方式写入 16 位无符号整数：低位在前，高位在后。 */
 static void put_u16(uint8 *p, uint16 v)
 {
     p[0] = (uint8)v;
     p[1] = (uint8)(v >> 8);
 }
 
+/** 小端方式写入 16 位有符号整数（直接复用无符号写入）。 */
 static void put_i16(uint8 *p, int16 v)
 {
     put_u16(p, (uint16)v);
 }
 
+/** 小端方式写入 32 位无符号整数。 */
 static void put_u32(uint8 *p, uint32 v)
 {
     p[0] = (uint8)v;
@@ -70,11 +73,13 @@ static void put_u32(uint8 *p, uint32 v)
     p[3] = (uint8)(v >> 24);
 }
 
+/** 小端方式读取 16 位无符号整数。 */
 static uint16 get_u16(const uint8 *p)
 {
     return (uint16)((uint16)p[0] | ((uint16)p[1] << 8));
 }
 
+/** 小端方式读取 32 位无符号整数。 */
 static uint32 get_u32(const uint8 *p)
 {
     return (uint32)p[0]
@@ -83,11 +88,16 @@ static uint32 get_u32(const uint8 *p)
          | ((uint32)p[3] << 24);
 }
 
+/** 按内存原样写入 float（逐字节拷贝，与上位机解析约定一致）。 */
 static void put_float(uint8 *p, float value)
 {
     memcpy(p, &value, sizeof(value));
 }
 
+/**
+ * 计算标准 CRC32 校验值（多项式 0xEDB88320）。
+ * 用于记录头和单帧数据的一致性校验；写卡后在回放/加载时重新计算比对。
+ */
 static uint32 record_crc32(const uint8 *data, uint32 length)
 {
     uint32 crc = 0xFFFFFFFFu;
@@ -103,14 +113,23 @@ static uint32 record_crc32(const uint8 *data, uint32 length)
     return ~crc;
 }
 
+/**
+ * 检查 SD 卡是否有足够空间开始新记录。
+ * 要求卡片总扇区数 > 记录区预留扇区数 + 3（卡尾 demo、Stable、Fast 参数扇区）。
+ */
 static uint8 record_card_has_space(void)
 {
     uint32 blocks = sd_get_block_count();
 
-    /* 至少给卡尾demo、Stable、Fast保留3个扇区。 */
-    return (blocks > SD_RECORD_RESERVED_SECTORS + 3u) ? 1u : 0u;
+    /* 至少给卡尾demo、Stable、Fast、Other、Max保留5个扇区。 */
+    return (blocks > SD_RECORD_RESERVED_SECTORS + 5u) ? 1u : 0u;
 }
 
+/**
+ * 写记录头（0 号扇区）。
+ * 包含魔数、版本、图像尺寸、每帧扇区数、帧率、有效帧数和运行状态等，
+ * 末尾 4 字节为 CRC32。只在帧数据写成功后更新，断电时帧数只指向完整帧。
+ */
 static uint8 record_write_header(SDRecordState state)
 {
     uint32 crc;
@@ -140,6 +159,7 @@ static uint8 record_write_header(SDRecordState state)
     return sd_write_sector(g_record_buffer, 0, 1);
 }
 
+/** 把列号限制在 [0, 图像宽度-1] 内，防止越界写入 SD 记录。 */
 static uint8 clamp_line_x(int16 x)
 {
     if(x < 0) return 0;
@@ -147,6 +167,11 @@ static uint8 clamp_line_x(int16 x)
     return (uint8)x;
 }
 
+/**
+ * 把一帧巡线结果打包进单帧缓冲区：
+ *   帧头 + 二值图（每像素 1bit，1=白） + 左/右边界与中线 + 运行数据 + CRC32。
+ * 数据来自 MotionControlStatus 与全局边界/中线数组。
+ */
 static void record_pack_frame(const MotionControlStatus *status)
 {
     uint32 image_bit = 0;
@@ -178,7 +203,7 @@ static void record_pack_frame(const MotionControlStatus *status)
 
     /*
      * 二值图按行、从低位到高位打包：1=白色赛道，0=黑色背景。
-     * processed_image 保存的是 3×3 滤波后的灰度图，并未被 Otsu 原地改写；
+     * processed_image 保存的是未滤波灰度图，并未被 Otsu 原地改写；
      * 必须使用本帧阈值比较，不能仅判断灰度值是否非零。
      */
     for(row = 0; row < SD_RECORD_IMAGE_H; row++)
@@ -347,6 +372,10 @@ void SDRecord_GetStatus(SDRecordStatus *status)
     status->recording = g_recording;
 }
 
+/**
+ * 校验记录头合法性：魔数、版本、图像尺寸、每帧扇区数及 CRC32。
+ * 校验通过后通过指针返回记录头中保存的有效帧数。
+ */
 static uint8 record_header_valid(const uint8 *header, uint32 *frames)
 {
     uint32 saved_crc;
@@ -369,6 +398,10 @@ static uint8 record_header_valid(const uint8 *header, uint32 *frames)
     return 1;
 }
 
+/**
+ * 校验单帧数据合法性：魔数、版本、帧序号及 CRC32。
+ * 回放时逐帧校验，防止损坏数据被当作有效帧发送。
+ */
 static uint8 record_frame_valid(const uint8 *frame, uint32 index)
 {
     if(get_u32(&frame[0]) != RECORD_FRAME_MAGIC) return 0;
@@ -378,6 +411,7 @@ static uint8 record_frame_valid(const uint8 *frame, uint32 index)
         == record_crc32(frame, RECORD_FRAME_CRC_OFFSET);
 }
 
+/** 回放进度显示：OLED 上显示已发送帧数、百分比和当前状态。 */
 static void playback_show(const char *state, uint32 sent, uint32 total)
 {
     char line[22];
@@ -394,6 +428,11 @@ static void playback_show(const char *state, uint32 sent, uint32 total)
     oled_show_string(0, 6, (char *)state);
 }
 
+/**
+ * 把 SD 卡中本次有效记录通过 UART3（B10/B11，460800 波特率）发送给上位机。
+ * 先发送 512 字节记录头，再逐帧校验并发送；按 K6 键可随时中止。
+ * 结束后恢复原调试串口。
+ */
 void SDRecord_Playback(void)
 {
     uint32 total = 0;

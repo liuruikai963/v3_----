@@ -5,10 +5,10 @@
  * 开环 PWM 控制模式（不使用编码器和 PID）
  *
  * 硬件引脚对应关系
- * 左电机正转 -> D1 (TIM10_PWM_MAP3_CH1_D1)
- * 左电机反转 -> D3 (TIM10_PWM_MAP3_CH2_D3)
- * 右电机正转 -> D7 (TIM10_PWM_MAP3_CH4_D7)
- * 右电机反转 -> D5 (TIM10_PWM_MAP3_CH3_D5)
+ * 左电机正转 -> D3 (TIM10_PWM_MAP3_CH2_D3)
+ * 左电机反转 -> D1 (TIM10_PWM_MAP3_CH1_D1)
+ * 右电机正转 -> D5 (TIM10_PWM_MAP3_CH3_D5)
+ * 右电机反转 -> D7 (TIM10_PWM_MAP3_CH4_D7)
  *
  * 同一电机的 PWM1/PWM2 严禁同时输出。改变状态时必须先将两路清零。
  */
@@ -17,10 +17,10 @@
 
 #define MOTOR_PWM_FREQ  17000
 
-#define MOTOR1_PWM_FORWARD   TIM10_PWM_MAP3_CH1_D1
-#define MOTOR1_PWM_BACKWARD  TIM10_PWM_MAP3_CH2_D3
-#define MOTOR2_PWM_FORWARD   TIM10_PWM_MAP3_CH4_D7
-#define MOTOR2_PWM_BACKWARD  TIM10_PWM_MAP3_CH3_D5
+#define MOTOR1_PWM_FORWARD   TIM10_PWM_MAP3_CH2_D3
+#define MOTOR1_PWM_BACKWARD  TIM10_PWM_MAP3_CH1_D1
+#define MOTOR2_PWM_FORWARD   TIM10_PWM_MAP3_CH3_D5
+#define MOTOR2_PWM_BACKWARD  TIM10_PWM_MAP3_CH4_D7
 
 static volatile uint16 g_motor1_pwm1_duty = 0;
 static volatile uint16 g_motor1_pwm2_duty = 0;
@@ -76,8 +76,8 @@ void motor_set_speed(motor_num_enum motor, int16 speed)
     }
     else
     {
-        g_motor2_pwm1_duty = (speed < 0) ? (uint16)pwm_duty : 0;
-        g_motor2_pwm2_duty = (speed > 0) ? (uint16)pwm_duty : 0;
+        g_motor2_pwm1_duty = (speed > 0) ? (uint16)pwm_duty : 0;
+        g_motor2_pwm2_duty = (speed < 0) ? (uint16)pwm_duty : 0;
     }
 }
 

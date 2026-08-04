@@ -20,10 +20,12 @@
 
 #define DEMO_SD_MAGIC       0x53444445u
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x0001u      // 新增/删除保存参数时必须手动递增
+#define SD_PROFILE_VERSION  0x0002u      // v2: 新增 inner_min_speed；旧存档因版本不匹配不再加载，需重新保存
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
+#define SD_PROFILE_OTHER_OFFSET  4u      // 其他版使用倒数第4扇区
+#define SD_PROFILE_MAX_OFFSET    5u      // 极致版使用倒数第5扇区
 #define MOTOR_TEST_SPEED    1500
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
@@ -31,7 +33,9 @@
 typedef enum
 {
     SD_PROFILE_STABLE = 0,
-    SD_PROFILE_FAST
+    SD_PROFILE_FAST,
+    SD_PROFILE_OTHER,
+    SD_PROFILE_MAX
 } SDProfileSlot;
 
 // 保存所有影响巡线结果的运行参数。即使某个参数暂时未在OLED显示，也一并保存，
@@ -45,6 +49,7 @@ typedef struct
     int16 steer_deadzone;
     int16 auto_run_timeout;
     int16 gyro_kd;
+    int16 inner_min_speed;
     uint8 track_threshold;
     uint8 reserved;
     float dev_lpf_alpha;
@@ -80,6 +85,8 @@ struct page auto_run_page = {0};
 struct page sd_card_page = {0};
 struct page sd_stable_page = {0};
 struct page sd_fast_page = {0};
+struct page sd_other_page = {0};
+struct page sd_max_page = {0};
 struct page record_run_page = {0};
 
 // ======================== SD 卡保存变量 ========================
@@ -122,6 +129,7 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
     if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
     if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
+    if(p->inner_min_speed < -3000 || p->inner_min_speed > 7000) return 0;
     if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
     if(!sd_profile_float_valid(p->short_threshold, 0.0f, 5.0f)) return 0;
     if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 5.0f)) return 0;
@@ -151,6 +159,7 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->steer_deadzone = g_mc_steer_deadzone;
     p->auto_run_timeout = g_mc_auto_run_timeout;
     p->gyro_kd = g_mc_gyro_kd;
+    p->inner_min_speed = g_mc_inner_min_speed;
     p->track_threshold = g_mc_track_threshold;
     p->dev_lpf_alpha = g_mc_dev_lpf_alpha;
     p->short_threshold = g_mc_short_threshold;
@@ -179,6 +188,7 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_steer_deadzone = p->steer_deadzone;
     g_mc_auto_run_timeout = p->auto_run_timeout;
     g_mc_gyro_kd = p->gyro_kd;
+    g_mc_inner_min_speed = p->inner_min_speed;
     g_mc_track_threshold = p->track_threshold;
     g_mc_dev_lpf_alpha = p->dev_lpf_alpha;
     g_mc_short_threshold = p->short_threshold;
@@ -201,8 +211,12 @@ static void sd_profile_apply(const SDProfilePayload *p)
 static uint8 sd_profile_get_sector(SDProfileSlot slot, uint32 *sector)
 {
     uint32 count = sd_get_block_count();
-    uint32 offset = (slot == SD_PROFILE_STABLE)
-                  ? SD_PROFILE_STABLE_OFFSET : SD_PROFILE_FAST_OFFSET;
+    uint32 offset;
+
+    if(slot == SD_PROFILE_STABLE)      offset = SD_PROFILE_STABLE_OFFSET;
+    else if(slot == SD_PROFILE_FAST)   offset = SD_PROFILE_FAST_OFFSET;
+    else if(slot == SD_PROFILE_OTHER)  offset = SD_PROFILE_OTHER_OFFSET;
+    else                               offset = SD_PROFILE_MAX_OFFSET;
 
     if(sector == NULL || count <= offset) return 0;
     *sector = count - offset;
@@ -322,6 +336,26 @@ static void sd_fast_load(void)
 static void sd_fast_save(void)
 {
     sd_profile_show_result("Fast", "Save", sd_profile_save(SD_PROFILE_FAST));
+}
+
+static void sd_other_load(void)
+{
+    sd_profile_show_result("Other", "Load", sd_profile_load(SD_PROFILE_OTHER));
+}
+
+static void sd_other_save(void)
+{
+    sd_profile_show_result("Other", "Save", sd_profile_save(SD_PROFILE_OTHER));
+}
+
+static void sd_max_load(void)
+{
+    sd_profile_show_result("Max", "Load", sd_profile_load(SD_PROFILE_MAX));
+}
+
+static void sd_max_save(void)
+{
+    sd_profile_show_result("Max", "Save", sd_profile_save(SD_PROFILE_MAX));
 }
 
 // ======================== 数据页显示变量 ========================
@@ -523,7 +557,7 @@ void demo_load_from_sd(void)
 
 // ======================== 摄像头显示 ========================
 
-// 显示巡线控制实际使用的“3×3 滤波图 + 大津阈值”结果，按 LEAVE 返回菜单。
+// 显示巡线控制实际使用的“原图 + 大津阈值”结果，按 LEAVE 返回菜单。
 // 本页面不重复计算大津法，也不重新初始化摄像头。
 void camera_start_display(void)
 {
@@ -654,15 +688,21 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Auto Run",     &auto_run_page);
     add_subpage(&main_page, " SD Card",      &sd_card_page);
 
-    // ---- SD参数版本：稳定/快速各自可读取或覆盖保存 ----
+    // ---- SD参数版本：稳定/快速/极致各自可读取或覆盖保存 ----
     add_subpage(&sd_card_page, " Stable", &sd_stable_page);
     add_subpage(&sd_card_page, " Fast", &sd_fast_page);
+    add_subpage(&sd_card_page, " Max", &sd_max_page);
+    add_subpage(&sd_card_page, " Other", &sd_other_page);
     add_subpage(&sd_card_page, " Record Run", &record_run_page);
     add_func(&sd_card_page, " Playback", SDRecord_Playback);
     add_func(&sd_stable_page, " Load", sd_stable_load);
     add_func(&sd_stable_page, " Save", sd_stable_save);
     add_func(&sd_fast_page, " Load", sd_fast_load);
     add_func(&sd_fast_page, " Save", sd_fast_save);
+    add_func(&sd_max_page, " Load", sd_max_load);
+    add_func(&sd_max_page, " Save", sd_max_save);
+    add_func(&sd_other_page, " Load", sd_other_load);
+    add_func(&sd_other_page, " Save", sd_other_save);
 
     // ---- 训练记录页：3项，不滚动。Run On后运行逻辑与Auto Run一致。 ----
     record_run_page.dymantic_page = 1;
@@ -679,15 +719,20 @@ void menu_demo_init(void)
                            0.05f, 1, 2, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
-    // ---- 驱动调参总页（共6项，不产生滚动） ----
+    // ---- 驱动调参总页（共8项，正好占满8行） ----
     add_subpage(&drive_tune_page, " Straight", &straight_tune_page);
     add_subpage(&drive_tune_page, " Short", &short_tune_page);
     add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
+    add_value_float_format(&drive_tune_page, "ShortTH",
+                           &g_mc_short_threshold,
+                           0.05f, 1, 2, motion_params_changed);
     add_value_float_format(&drive_tune_page, "CurveTH",
                            &g_mc_curve_threshold,
                            0.05f, 1, 2, motion_params_changed);
     add_value(&drive_tune_page, "GyroKd",
               &g_mc_gyro_kd, 1, motion_params_changed);
+    add_value(&drive_tune_page, "InnerMin",
+              &g_mc_inner_min_speed, 50, motion_params_changed);
     add_func(&drive_tune_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 直道参数页：Cruise + 完整PD（共5项） ----

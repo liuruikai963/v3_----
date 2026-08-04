@@ -15,14 +15,14 @@
 
 #include "zf_common_headfile.h"
 
-#define SD_RECORD_IMAGE_W          (188u)
-#define SD_RECORD_IMAGE_H          (70u)
-#define SD_RECORD_FPS              (50u)
-#define SD_RECORD_MAX_SECONDS      (40u)
-#define SD_RECORD_MAX_FRAMES       (SD_RECORD_FPS * SD_RECORD_MAX_SECONDS)
-#define SD_RECORD_FRAME_SECTORS    (5u)
-#define SD_RECORD_DATA_START       (1u)
-#define SD_RECORD_RESERVED_SECTORS (1u + SD_RECORD_MAX_FRAMES * SD_RECORD_FRAME_SECTORS)
+#define SD_RECORD_IMAGE_W          (188u)   /* 记录图像宽度（与摄像头保持一致） */
+#define SD_RECORD_IMAGE_H          (70u)    /* 记录图像高度（与摄像头保持一致） */
+#define SD_RECORD_FPS              (50u)    /* 记录帧率（与摄像头实际帧率一致） */
+#define SD_RECORD_MAX_SECONDS      (40u)    /* 最大录制时长（秒） */
+#define SD_RECORD_MAX_FRAMES       (SD_RECORD_FPS * SD_RECORD_MAX_SECONDS)  /* 最大帧数 = 帧率 × 时长 */
+#define SD_RECORD_FRAME_SECTORS    (5u)     /* 每帧占用扇区数（每扇区 512 字节） */
+#define SD_RECORD_DATA_START       (1u)     /* 数据区起始扇区（0 号扇区为记录头） */
+#define SD_RECORD_RESERVED_SECTORS (1u + SD_RECORD_MAX_FRAMES * SD_RECORD_FRAME_SECTORS)  /* 记录区预留总扇区数 */
 #define SD_RECORD_UART_BAUD        (460800u)  /* SD 回放专用高速串口传输 */
 
 typedef enum

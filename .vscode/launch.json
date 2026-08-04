@@ -8,8 +8,8 @@
       "args": [],
       "stopAtEntry": false,
       "externalConsole": true,
-      "cwd": "d:/MRS/project/summer/v3_修改引脚/libraries/zf_device",
-      "program": "d:/MRS/project/summer/v3_修改引脚/libraries/zf_device/build/Debug/outDebug",
+      "cwd": "d:/MRS/project/summer/v3_修改引脚/v3/code",
+      "program": "d:/MRS/project/summer/v3_修改引脚/v3/code/build/Debug/outDebug",
       "MIMode": "gdb",
       "miDebuggerPath": "gdb",
       "setupCommands": [

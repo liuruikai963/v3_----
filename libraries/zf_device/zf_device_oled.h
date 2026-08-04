@@ -55,13 +55,13 @@
 #if OLED_USE_SOFT_SPI                                                           // 这两段 颜色正常的才是正确的 颜色灰的就是没有用的
 //====================================================软件 SPI 驱动====================================================
 #define OLED_SOFT_SPI_DELAY             (1 )                                    // 软件 SPI 的时钟延时周期 数值越小 SPI 通信速率越快
-#define OLED_D0_PIN                     (A0)                                    // 软件 SPI SCK 引脚
-#define OLED_D1_PIN                     (C2)                                    // 软件 SPI MOSI 引脚
+//#define OLED_D0_PIN                     (A0)                                    // 软件 SPI SCK 引脚
+//#define OLED_D1_PIN                     (C2)                                    // 软件 SPI MOSI 引脚
 
 
-////裸片专用不要删除
-//#define OLED_D0_PIN                     (B1)                                    // 软件 SPI SCK 引脚 -> PB1
-//#define OLED_D1_PIN                     (B0)                                    // 软件 SPI MOSI 引脚 -> PB0
+//裸片专用不要删除
+#define OLED_D0_PIN                     (B1)                                    // 软件 SPI SCK 引脚 -> PB1
+#define OLED_D1_PIN                     (B0)                                    // 软件 SPI MOSI 引脚 -> PB0
 //====================================================软件 SPI 驱动====================================================
 #else
 //====================================================硬件 SPI 驱动====================================================
@@ -80,15 +80,15 @@
 //#define OLED_DC_PIN                     (D7 )                                   // 液晶命令位引脚定义
 //#define OLED_CS_PIN                     (D4 )                                   // CS 片选引脚
 
-//三轮专用
-#define OLED_RES_PIN                    (C3 )                                   // OLED RES  -> PC2
-#define OLED_CS_PIN                     (C1 )                                   // OLED CS   -> PC0
-#define OLED_DC_PIN                     (C0 )                                   // OLED DC   -> PC1
+////三轮专用
+//#define OLED_RES_PIN                    (C3 )                                   // OLED RES  -> PC2
+//#define OLED_CS_PIN                     (C1 )                                   // OLED CS   -> PC0
+//#define OLED_DC_PIN                     (C0 )                                   // OLED DC   -> PC1
 
-////裸片专用，不要删除
-//#define OLED_RES_PIN                    (C5 )                                   // OLED RES  -> PC5
-//#define OLED_CS_PIN                     (A7 )                                   // OLED CS   -> PA7
-//#define OLED_DC_PIN                     (C4 )                                   // OLED DC   -> PC4
+//裸片专用，不要删除
+#define OLED_RES_PIN                    (C5 )                                   // OLED RES  -> PC5
+#define OLED_CS_PIN                     (A7 )                                   // OLED CS   -> PA7
+#define OLED_DC_PIN                     (C4 )                                   // OLED DC   -> PC4
 
 
 #define OLED_BRIGHTNESS                 (0x7f)                                  // 设置OLED亮度 越大越亮 范围0-0XFF

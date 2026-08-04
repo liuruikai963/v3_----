@@ -23,28 +23,29 @@
 
 #define SC_CROSS_MIN_LOST_ROWS       4   // 十字：任意一侧边界连续丢失的最少行数
 #define SC_CROSS_PAIR_ROW_DIFF      30   // 十字：左右同类拐点允许的最大行差
+#define SC_CROSS_MAX_GROUPS           4   // 一帧最多保存4组已配对十字
 #define SC_UPPER_FIT_POINTS          8   // 仅有上拐点的一侧：向远处取8个真实边界点
-#define SC_UPPER_STOP_VALID_ROWS     4   // 向近处补线时，遇到连续4行真实边界后停止
+#define SC_UPPER_STOP_VALID_ROWS     5   // 向近处补线时，遇到连续5行真实边界后停止
 #define SC_RETURN_LINE_MIN_VALID     3   // 归线：截止前至少连续找到3行真实边界
 #define SC_RETURN_LINE_JUMP         20   // 归线：真实边界跳到默认值的最小突变量
 
 // ==================== 全局变量 ====================
 
-static int16 lefty[2] = {0, 0};
-static int16 righty[2] = {0, 0};
+typedef struct {
+    int16 left_down;
+    int16 left_up;
+    int16 right_down;
+    int16 right_up;
+    uint8 left_down_found;
+    uint8 right_down_found;
+} sc_cross_group_t;
 
-static uint8 l_down_flag = 0;
-static uint8 r_down_flag = 0;
-static uint8 l_up_flag = 0;
-static uint8 r_up_flag = 0;
+static sc_cross_group_t g_cross_groups[SC_CROSS_MAX_GROUPS];
+static uint8 g_cross_group_count = 0;
 
 static float parameterB = 0.0f;
 static float parameterA = 0.0f;
 
-static uint8 sc_guai = 0;
-static uint8 sc_a = 0;
-static uint8 flagl = 0;
-static uint8 flagr = 0;
 
 // ==================== 工具函数 ====================
 
@@ -111,85 +112,6 @@ static uint8 return_edge_after_cutoff(int16 *edge,
 // ==================== 公开接口：四个拐点检测函数 ====================
 
 /*
- * FindLeftDownCorner —— 差分法检测左下拐点
- *
- * 条件：连续两行左边界稳定 → 第i+2行左边界突然右移 >3 → 拐点在i+1
- *       拐点必须是真实白→黑跳变（非屏幕边缘兜底）
- *       拐点搜索范围为 row0~56（i+1 < 57，小y=近车）
- *       拐点不能在最右侧边缘（< width-8）
- * 返回：拐点 y 坐标，未找到返回 -1
- */
-int16 FindLeftDownCorner(const int16 *left_edge,
-                                const uint8 *boundary_left,
-                                int16 valid_start, int16 height, int16 width)
-{
-    int16 i;
-    int16 H = height;
-    int16 W = width;
-
-    if (left_edge == 0 || boundary_left == 0) return -1;
-    if (valid_start < 0) valid_start = 0;
-    if (valid_start >= H) valid_start = H - 1;
-
-    // 已取消“row0、row1、row3必须同时有效”的入口限制。
-    // 原限制会让后面明明满足差分条件的真实下拐点没有机会参与判断。
-    // if (!boundary_left[0] || !boundary_left[1] || !boundary_left[3])
-    //     return -1;
-
-    for (i = valid_start + 1; i < H - 2; i++) {
-        if (sc_abs(left_edge[i] - left_edge[i - 1]) < 5
-         && sc_abs(left_edge[i + 1] - left_edge[i]) < 5
-         && (left_edge[i + 2] - left_edge[i + 1]) > 3        // 向右突变
-         && boundary_left[i + 1]                              // 真实跳变边界
-         && left_edge[i + 1] < W - 8
-         && i + 1 < 57)                                     // 搜索范围：row0~56
-        {
-            return (int16)(i + 1);
-        }
-    }
-    return -1;
-}
-
-/*
- * FindRightDownCorner —— 差分法检测右下拐点
- *
- * 条件：连续两行右边界稳定 → 第i+2行右边界突然左移 <-3 → 拐点在i+1
- *       拐点必须是真实白→黑跳变
- *       拐点搜索范围为 row0~56（i+1 < 57）
- * 返回：拐点 y 坐标，未找到返回 -1
- */
-int16 FindRightDownCorner(const int16 *right_edge,
-                                 const uint8 *boundary_right,
-                                 int16 valid_start, int16 height, int16 width)
-{
-    int16 i;
-    int16 H = height;
-    int16 W = width;
-    (void)W;
-
-    if (right_edge == 0 || boundary_right == 0) return -1;
-    if (valid_start < 0) valid_start = 0;
-    if (valid_start >= H) valid_start = H - 1;
-
-    // 与左下拐点一致，由下面逐行差分条件自行判断，不再提前整帧退出。
-    // if (!boundary_right[0] || !boundary_right[1] || !boundary_right[3])
-    //     return -1;
-
-    for (i = valid_start + 1; i < H - 2; i++) {
-        if (sc_abs(right_edge[i] - right_edge[i - 1]) < 5
-         && sc_abs(right_edge[i + 1] - right_edge[i]) < 5
-         && (right_edge[i + 2] - right_edge[i + 1]) < -3    // 向左突变
-         && boundary_right[i + 1]
-         && right_edge[i + 1] > 2
-         && i + 1 < 57)                                     // 搜索范围：row0~56
-        {
-            return (int16)(i + 1);
-        }
-    }
-    return -1;
-}
-
-/*
  * FindLeftUpCorner —— 差分法检测左上拐点
  *
  * 条件：左边界突然左移 <-3 → 之后两行稳定 → 拐点在突变行 i
@@ -254,6 +176,69 @@ int16 FindRightUpCorner(const int16 *right_edge,
          && (down_y < 0 || i > down_y))                          // 在下方拐点之上（大y=远处）
         {
             return (int16)i;
+        }
+    }
+    return -1;
+}
+
+/*
+ * FindLeftDownCornerFromUp —— 从左上拐点向近处反向找左下拐点
+ *
+ * 条件与原左下拐点检测相同（连续两行稳定 → 向右突变 >3），
+ * 但搜索方向相反：从 up_row 向 row0 扫描，范围为 [0, up_row)。
+ * 若未找到上拐点（up_row <= 0）直接返回 -1。
+ */
+int16 FindLeftDownCornerFromUp(const int16 *left_edge,
+                                       const uint8 *boundary_left,
+                                       int16 up_row, int16 height, int16 width)
+{
+    int16 i;
+    int16 H = height;
+    int16 W = width;
+
+    if (left_edge == 0 || boundary_left == 0) return -1;
+    if (up_row <= 0 || up_row > H - 2) return -1;
+
+    for (i = up_row - 1; i >= 1; i--) {
+        if (sc_abs(left_edge[i] - left_edge[i - 1]) < 5
+         && sc_abs(left_edge[i + 1] - left_edge[i]) < 5
+         && (left_edge[i + 2] - left_edge[i + 1]) > 3        // 向右突变
+         && boundary_left[i + 1]                              // 真实跳变边界
+         && left_edge[i + 1] < W - 8)
+        {
+            return (int16)(i + 1);
+        }
+    }
+    return -1;
+}
+
+/*
+ * FindRightDownCornerFromUp —— 从右上拐点向近处反向找右下拐点
+ *
+ * 条件与原右下拐点检测相同（连续两行稳定 → 向左突变 <-3），
+ * 但搜索方向相反：从 up_row 向 row0 扫描，范围为 [0, up_row)。
+ * 若未找到上拐点（up_row <= 0）直接返回 -1。
+ */
+int16 FindRightDownCornerFromUp(const int16 *right_edge,
+                                       const uint8 *boundary_right,
+                                       int16 up_row, int16 height, int16 width)
+{
+    int16 i;
+    int16 H = height;
+    int16 W = width;
+    (void)W;
+
+    if (right_edge == 0 || boundary_right == 0) return -1;
+    if (up_row <= 0 || up_row > H - 2) return -1;
+
+    for (i = up_row - 1; i >= 1; i--) {
+        if (sc_abs(right_edge[i] - right_edge[i - 1]) < 5
+         && sc_abs(right_edge[i + 1] - right_edge[i]) < 5
+         && (right_edge[i + 2] - right_edge[i + 1]) < -3    // 向左突变
+         && boundary_right[i + 1]
+         && right_edge[i + 1] > 2)
+        {
+            return (int16)(i + 1);
         }
     }
     return -1;
@@ -485,38 +470,48 @@ void FindCrossTurnPoint(void)
 {
     int16 H = MC_IMAGE_H;
     int16 W = MC_IMAGE_W;
-    int16 left_start;
-    int16 right_start;
-    int16 result;
+    int16 left_search = -1;
+    int16 right_search = -1;
+    int16 left_up;
+    int16 right_up;
 
     // 复位所有拐点标志和坐标
-    l_down_flag = 0; r_down_flag = 0;
-    l_up_flag   = 0; r_up_flag   = 0;
-    lefty[0] = 0;  lefty[1] = 0;
-    righty[0] = 0; righty[1] = 0;
+    g_cross_group_count = 0;
 
     // 计算有效起始行（row0=近车，白列从 row0 开始向下延伸）
-    left_start = 0;
-    right_start = 0;
+    (void)H;
+    (void)W;
 
-    // ── 差分法检测四个拐点 ──
-    result = FindLeftDownCorner(g_left_edge, g_boundary_left,
-                                       left_start, H, W);
-    if (result >= 0) { lefty[0] = result; l_down_flag = 1; }
+    // ── 差分法检测四个拐点：先找上拐点（无依赖），再从上拐点向近处反向找下拐点 ──
+    while (g_cross_group_count < SC_CROSS_MAX_GROUPS) {
+        left_up = FindLeftUpCorner(g_left_edge, g_boundary_left,
+                                   left_search, H, W, -1);
+        right_up = FindRightUpCorner(g_right_edge, g_boundary_right,
+                                     right_search, H, W, -1);
+        if (left_up < 0 || right_up < 0) break;
 
-    result = FindRightDownCorner(g_right_edge, g_boundary_right,
-                                        right_start, H, W);
-    if (result >= 0) { righty[0] = result; r_down_flag = 1; }
+        if (sc_abs(left_up - right_up) > SC_CROSS_PAIR_ROW_DIFF) {
+            if (left_up < right_up) left_search = left_up;
+            else right_search = right_up;
+            continue;
+        }
 
-    result = FindLeftUpCorner(g_left_edge, g_boundary_left,
-                                     left_start, H, W,
-                                     l_down_flag ? lefty[0] : -1);
-    if (result >= 0) { lefty[1] = result; l_up_flag = 1; }
-
-    result = FindRightUpCorner(g_right_edge, g_boundary_right,
-                                      right_start, H, W,
-                                      r_down_flag ? righty[0] : -1);
-    if (result >= 0) { righty[1] = result; r_up_flag = 1; }
+        g_cross_groups[g_cross_group_count].left_up = left_up;
+        g_cross_groups[g_cross_group_count].right_up = right_up;
+        g_cross_groups[g_cross_group_count].left_down =
+            FindLeftDownCornerFromUp(g_left_edge, g_boundary_left,
+                                     left_up, H, W);
+        g_cross_groups[g_cross_group_count].right_down =
+            FindRightDownCornerFromUp(g_right_edge, g_boundary_right,
+                                      right_up, H, W);
+        g_cross_groups[g_cross_group_count].left_down_found =
+            g_cross_groups[g_cross_group_count].left_down >= 0;
+        g_cross_groups[g_cross_group_count].right_down_found =
+            g_cross_groups[g_cross_group_count].right_down >= 0;
+        g_cross_group_count++;
+        left_search = left_up;
+        right_search = right_up;
+    }
 }
 
 // ==================== 第二步：十字补线 ====================
@@ -533,19 +528,34 @@ void FindCrossTurnPoint(void)
  *   左右上拐点均由差分法找到，且行差 ≤ 30。
  *   某侧有上下两个拐点时，使用两个拐点确定的4个采样点；
  *   某侧只有上拐点时，使用上拐点远端连续8个真实边界点。
- *
- * 弯道保护：sc_guai == 1 时完全禁止补线。
  */
-uint8 CrossLineRepair(void)
+static uint8 repair_cross_group(const sc_cross_group_t *group)
 {
     int16 i;
+    int16 lefty[2];
+    int16 righty[2];
+    uint8 l_down_flag;
+    uint8 r_down_flag;
+    uint8 l_up_flag;
+    uint8 r_up_flag;
+    uint8 sc_a = 0;
+    uint8 flagl = 0;
+    uint8 flagr = 0;
     uint8 left_current_lost = 0;
     uint8 right_current_lost = 0;
     uint8 left_longest_lost = 0;
     uint8 right_longest_lost = 0;
     uint8 four_corner_trigger;
 
-    flagl = 0; flagr = 0; sc_a = 0;
+    if (group == 0) return 0;
+    lefty[0] = group->left_down;
+    lefty[1] = group->left_up;
+    righty[0] = group->right_down;
+    righty[1] = group->right_up;
+    l_down_flag = group->left_down_found;
+    r_down_flag = group->right_down_found;
+    l_up_flag = 1;
+    r_up_flag = 1;
 
     // ── 左右边界独立统计最大连续丢线行数 ──
     for (i = 0; i < MC_IMAGE_H; i++) {
@@ -578,7 +588,7 @@ uint8 CrossLineRepair(void)
             && sc_abs(lefty[1] - righty[1]) <= SC_CROSS_PAIR_ROW_DIFF
             && sc_abs(lefty[0] - righty[0]) <= SC_CROSS_PAIR_ROW_DIFF);
 
-    if (four_corner_trigger && !sc_guai) {
+    if (four_corner_trigger) {
         // 四拐点完整有效：保持原来的4采样点拟合与直行中线拟合。
         if (lefty[0] >= 2 && lefty[1] <= MC_IMAGE_H - 3
          && lefty[0] < lefty[1]) {
@@ -614,7 +624,7 @@ uint8 CrossLineRepair(void)
      *   - 该侧上下拐点成对：仍用两个拐点确定的4个采样点；
      *   - 该侧只有上拐点：改用上拐点远端连续8个真实边界点。
      */
-    if (l_up_flag && r_up_flag && !sc_guai
+    if (l_up_flag && r_up_flag
      && sc_abs(lefty[1] - righty[1]) <= SC_CROSS_PAIR_ROW_DIFF) {
         int16 left_start, right_start;
         float left_b, left_a, right_b, right_a;
@@ -658,6 +668,20 @@ uint8 CrossLineRepair(void)
  * 左右边界分别判断、分别延伸。任意一侧归线后，都重新计算受影响行的中线。
  * 默认值沿用最长白列搜线结果（小车视角）：左边界为 MC_IMAGE_W-1(187)，右边界为 0。
  */
+uint8 CrossLineRepair(void)
+{
+    uint8 group_index;
+    uint8 repaired = 0;
+
+    for (group_index = 0;
+         group_index < g_cross_group_count;
+         group_index++) {
+        if (repair_cross_group(&g_cross_groups[group_index]))
+            repaired = 1;
+    }
+    return repaired;
+}
+
 void BoundaryReturnLineRepair(void)
 {
     int16 row;
@@ -683,10 +707,4 @@ void BoundaryReturnLineRepair(void)
 
     for (row = center_start; row < MC_IMAGE_H; row++)
         g_center_line[row] = (g_left_edge[row] + g_right_edge[row]) / 2;
-}
-
-// ==================== 弯道模式设置 ====================
-
-void SetCurveMode(uint8 is_curve) {
-    sc_guai = is_curve;
 }

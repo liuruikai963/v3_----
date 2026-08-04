@@ -52,6 +52,7 @@ extern float  g_mc_dev_lpf_alpha;
 extern float  g_mc_short_threshold;
 extern float  g_mc_curve_threshold;
 extern int16  g_mc_gyro_kd;
+extern int16  g_mc_inner_min_speed;   // 内侧轮速度下限：负=允许反转幅度，正=最低正转（仅OLED调节，不存Flash/SD卡）
 extern tag_PD_T g_straight_pd;
 extern tag_PD_T g_short_pd;
 extern tag_PD_T g_curve_pd;

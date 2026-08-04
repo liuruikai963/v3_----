@@ -23,6 +23,8 @@ extern struct page auto_run_page;
 extern struct page sd_card_page;
 extern struct page sd_stable_page;
 extern struct page sd_fast_page;
+extern struct page sd_other_page;
+extern struct page sd_max_page;
 extern struct page record_run_page;
 extern int16 g_auto_run_switch;
 extern int16 g_record_run_switch;
