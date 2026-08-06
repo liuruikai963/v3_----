@@ -546,7 +546,9 @@ void oled_show_binary_image (uint16 x, uint16 y, const uint8 *image, uint16 widt
 //-------------------------------------------------------------------------------------------------------------------
 void oled_show_gray_image_flip (uint16 x, uint16 y, const uint8 *image, uint16 width, uint16 height, uint16 dis_width, uint16 dis_height, uint8 threshold)
 {
-    // 垂直翻转显示：row 0 显示在底部，row height-1 显示在顶部。
+    // 先垂直翻转（row 0 显示在底部，row height-1 显示在顶部），
+    // 再水平镜像（col 0 显示在右侧，col width-1 显示在左侧）。
+    // 摄像头物理旋转180°后，这样显示即可与小车视角一致。
     zf_assert(128 > x);
     zf_assert(8 > y);
     zf_assert(NULL != image);
@@ -554,16 +556,20 @@ void oled_show_gray_image_flip (uint16 x, uint16 y, const uint8 *image, uint16 w
     int16 i = 0, j = 0;
     uint8 dat = 0;
     uint32 width_index = 0, height_index = 0;
+    uint8 center_page = 0;   // 屏幕垂直中线所在页
+    uint8 center_bit = 0;    // 屏幕垂直中线在该页内的位
 
     OLED_CS(0);
     dis_height = dis_height - dis_height % 8;
+    center_page = (uint8)((dis_height / 2) / 8);
+    center_bit  = (uint8)((dis_height / 2) % 8);
     for(j = 0; j < dis_height; j += 8)
     {
         oled_set_coordinate(x + 0, y + j / 8);
         height_index = (height - 1) - j * height / dis_height;
         for(i = 0; i < dis_width; i ++)
         {
-            width_index = i * width / dis_width;
+            width_index = (width - 1) - i * width / dis_width;
             dat = 0;
             if(*(image + (height_index - 0) * width + width_index) > threshold) dat |= 0x01;
             if(*(image + (height_index - 1) * width + width_index) > threshold) dat |= 0x02;
@@ -573,7 +579,21 @@ void oled_show_gray_image_flip (uint16 x, uint16 y, const uint8 *image, uint16 w
             if(*(image + (height_index - 5) * width + width_index) > threshold) dat |= 0x20;
             if(*(image + (height_index - 6) * width + width_index) > threshold) dat |= 0x40;
             if(*(image + (height_index - 7) * width + width_index) > threshold) dat |= 0x80;
+            // 屏幕垂直中线：把该行对应位强制清黑，画 1px 水平黑线
+            if((uint8)(j / 8) == center_page)
+                dat &= (uint8)~(0x01u << center_bit);
             oled_write_data(dat);
+        }
+    }
+
+    // 屏幕中央竖直黑线：整屏高度写 0x00，与水平黑线组成十字，方便观察图像中心
+    {
+        uint8 page;
+        uint8 center_col = (uint8)(x + dis_width / 2);
+        for(page = 0; page < (uint8)(dis_height / 8); page++)
+        {
+            oled_set_coordinate(center_col, page);
+            oled_write_data(0x00);
         }
     }
     OLED_CS(1);

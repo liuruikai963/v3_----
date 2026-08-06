@@ -37,7 +37,4 @@ void menu_dynamic_page_update(void);
 void record_run_leave(void);
 void demo_load_from_sd(void);
 void demo_save_to_sd(void);
-void camera_start_display(void);
-
-
 #endif /* CODE_MY_MENU_DEMO_H_ */

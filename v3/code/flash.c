@@ -89,7 +89,7 @@ static uint8 mc_param_values_valid(void)
     if(short_th < 0.0f || short_th > 5.0f) return 0;
     if(curve_th < 0.0f || curve_th > 5.0f) return 0;
     if(gyro_kd < 0.0f || gyro_kd > 30.0f) return 0;
-    if(inner_min < -3000.0f || inner_min > 7000.0f) return 0;
+    if(inner_min < -5000.0f || inner_min > 7000.0f) return 0;
     if(!mc_pd_values_valid(buf[11].float_type, buf[12].float_type,
                            buf[13].float_type, buf[14].float_type)) return 0;
     if(!mc_pd_values_valid(buf[15].float_type, buf[16].float_type,

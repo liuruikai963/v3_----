@@ -9,11 +9,15 @@
  * 存储布局（每扇区512字节）：
  *   sector 0                  : 本次记录头（含有效帧数和CRC32）
  *   sector 1 .. 10000        : 最多2000帧，每帧固定5扇区
- *   SD卡末尾第2/3扇区         : Stable/Fast参数（本模块绝不访问）
+ *   SD卡末尾第2~5扇区         : Stable/Fast/Other/Max参数（本模块绝不访问）
  *
  * 每帧内容：
  *   帧头 + 1bit二值图 + 左/右边界和中线 + 运行数据 + 填充 + CRC32。
  * 图像宽高写入记录头，后续改成186列时只需同步修改头文件中的宽度宏。
+ *
+ * 回放协议：
+ *   先发512字节记录头；每帧按"SDFR"+帧号+帧数据(2560B)发送，每帧发两份
+ *   供上位机择优校验。ACK重传路径（A5 5A cmd idx chk）已保留供上位机使用。
  */
 
 #include "sd_record.h"
@@ -36,20 +40,35 @@
 #define RECORD_LINE_BYTES         (SD_RECORD_IMAGE_H * 3u)          /* 左边界+右边界+中线，每行各占 1 字节 */
 #define RECORD_RUNTIME_BYTES      (32u)     /* 帧内运行数据区长度 */
 #define RECORD_RUNTIME_OFFSET     (RECORD_FRAME_HEADER_SIZE + RECORD_IMAGE_BYTES + RECORD_LINE_BYTES)  /* 运行数据区相对帧首的偏移 */
+/* 上位机 ACK 回复协议：A5 5A cmd frame_index(4B小端) checksum(前7字节和) */
+#define RECORD_REPLY_HEAD0        (0xA5u)  /* 回复包起始字节 */
+#define RECORD_REPLY_HEAD1        (0x5Au)  /* 回复包第二字节 */
+#define RECORD_REPLY_OK           (0x06u)  /* 上位机回复：接收成功 */
+#define RECORD_REPLY_RETRY        (0x15u)  /* 上位机回复：数据错误，请重发 */
+#define RECORD_REPLY_SIZE         (8u)     /* 回复包总长（含校验字节） */
+#define RECORD_REPLY_HEADER       (0xFFFFFFFFu)  /* 预留：记录头同步标记（当前未使用） */
+#define RECORD_REPLY_TIMEOUT_MS   (1000u)  /* 等待上位机回复超时（毫秒） */
+#define RECORD_REPLY_MAX_RETRY    (5u)     /* 同一数据块最多重试次数 */
+#define RECORD_PACKET_HEADER_SIZE (8u)     /* 单向回放包帧头："SDFR"+帧号(4B小端) */
+#define RECORD_FRAME_COPIES       (2u)     /* 每帧发送份数（冗余，供上位机择优校验） */
 
+/* 编译期约束：记录尺寸必须与摄像头一致，且单帧数据不能超出5个扇区。 */
 _Static_assert(SD_RECORD_IMAGE_W == MC_IMAGE_W, "SD record width must match camera");
 _Static_assert(SD_RECORD_IMAGE_H == MC_IMAGE_H, "SD record height must match camera");
 _Static_assert(RECORD_RUNTIME_OFFSET + RECORD_RUNTIME_BYTES <= RECORD_FRAME_CRC_OFFSET,
                "SD record payload exceeds five sectors");
 
-static uint8 g_record_buffer[RECORD_FRAME_BYTES];
-static volatile uint32 g_record_timestamp_ms;
-static uint32 g_record_frames;
-static volatile uint8 g_recording;
-static volatile uint8 g_record_session;
-static volatile uint8 g_stop_pending;
-static volatile SDRecordStopReason g_stop_reason;
-static SDRecordState g_record_state = SD_RECORD_STATE_READY;
+static uint8 g_record_buffer[RECORD_FRAME_BYTES];      /* 单帧打包/读写共用缓冲区（2560字节） */
+static volatile uint32 g_record_timestamp_ms;          /* 记录时间戳（5ms中断累加，单位ms） */
+static uint32 g_record_frames;                         /* 本次记录已成功写入的帧数 */
+static volatile uint8 g_recording;                     /* 1=正在写帧 */
+static volatile uint8 g_record_session;                /* 1=本次记录会话有效（含待停止状态） */
+static volatile uint8 g_stop_pending;                  /* 1=有停止请求待主循环处理（写记录头） */
+static volatile SDRecordStopReason g_stop_reason;      /* 停止原因（用户/丢线/超时） */
+static SDRecordState g_record_state = SD_RECORD_STATE_READY;  /* 记录状态机 */
+static uint8 g_reply_diag_count;                       /* 调试：累计收到的ACK回复字节数 */
+static uint8 g_reply_diag_last;                        /* 调试：最近收到的ACK回复字节 */
+static uint8 g_reply_diag_state;                       /* 调试状态：0=WAIT, 1=OK, 2=ERR, 3=TIMEOUT */
 
 /** 小端方式写入 16 位无符号整数：低位在前，高位在后。 */
 static void put_u16(uint8 *p, uint16 v)
@@ -247,6 +266,7 @@ static void record_pack_frame(const MotionControlStatus *status)
     put_u32(&g_record_buffer[RECORD_FRAME_CRC_OFFSET], crc);
 }
 
+/** 开始一次新记录：清空帧数/时间戳，先写"0帧"记录头；失败返回1。 */
 uint8 SDRecord_Start(void)
 {
     g_recording = 0;
@@ -274,6 +294,7 @@ uint8 SDRecord_Start(void)
     return 0;
 }
 
+/** 主循环服务：处理待执行的停止请求，把最终状态写入记录头（不能放中断）。 */
 void SDRecord_Service(void)
 {
     SDRecordState final_state;
@@ -295,6 +316,11 @@ void SDRecord_Service(void)
         g_record_state = SD_RECORD_STATE_ERROR;
 }
 
+/**
+ * 主循环每处理完一帧图像后调用（Record Run 进行中）：
+ *   打包当前帧 → 写5扇区帧数据 → 成功后再更新1扇区记录头。
+ * 未在记录中时立即返回；帧数写满后置 FULL 状态并停止记录。
+ */
 void SDRecord_OnProcessedFrame(void)
 {
     MotionControlStatus status;
@@ -302,6 +328,7 @@ void SDRecord_OnProcessedFrame(void)
 
     if(!g_recording) return;
 
+    /* 已达最大帧数：停止记录，写入 FULL 状态头。 */
     if(g_record_frames >= SD_RECORD_MAX_FRAMES)
     {
         g_recording = 0;
@@ -311,6 +338,7 @@ void SDRecord_OnProcessedFrame(void)
         return;
     }
 
+    /* 采集当前帧状态（图像+偏差+控制量），与图像同回合，保证数据对齐。 */
     MotionControl_GetStatus(&status);
     if(status.processed_image == NULL) return;
 
@@ -340,12 +368,14 @@ void SDRecord_OnProcessedFrame(void)
     }
 }
 
+/** 5ms控制中断调用：记录会话期间累加时间戳，不访问SD卡。 */
 void SDRecord_OnControlTick(void)
 {
     if(g_record_session)
         g_record_timestamp_ms += 5u;
 }
 
+/** 用户主动结束记录（Record Run 退出时调用），停止原因=用户。 */
 void SDRecord_Stop(void)
 {
     if(!g_record_session && !g_recording) return;
@@ -354,6 +384,7 @@ void SDRecord_Stop(void)
     SDRecord_Service();
 }
 
+/** 控制中断/超时/丢线时通知停止：仅置标志，实际写记录头放到主循环。 */
 void SDRecord_NotifyControlStop(SDRecordStopReason reason)
 {
     if(!g_record_session) return;
@@ -362,6 +393,7 @@ void SDRecord_NotifyControlStop(SDRecordStopReason reason)
     g_stop_pending = 1;
 }
 
+/** 查询记录状态（Record Run 页面显示帧数/时间戳/状态用）。 */
 void SDRecord_GetStatus(SDRecordStatus *status)
 {
     if(status == NULL) return;
@@ -409,6 +441,151 @@ static uint8 record_frame_valid(const uint8 *frame, uint32 index)
     if(get_u32(&frame[8]) != index) return 0;
     return get_u32(&frame[RECORD_FRAME_CRC_OFFSET])
         == record_crc32(frame, RECORD_FRAME_CRC_OFFSET);
+}
+
+/* 等待 UART3 最后一个字节真正移出发送移位寄存器，再切到接收等待。 */
+static void record_uart_wait_tx_complete(void)
+{
+    while((((USART_TypeDef *)uart_index[UART_3])->STATR & USART_FLAG_TC) == 0)
+    {
+    }
+}
+
+/** 调试显示：把ACK回复状态（WAIT/OK/ERR/TIMEOUT）与收到字节数显示到OLED。 */
+static void record_show_reply_diag(const char *title)
+{
+    char line[22];
+    const char *state = "WAIT";
+
+    if(g_reply_diag_state == 1u) state = "OK";
+    else if(g_reply_diag_state == 2u) state = "ERR";
+    else if(g_reply_diag_state == 3u) state = "TIMEOUT";
+
+    oled_clear();
+    oled_show_string(0, 0, (char *)title);
+    snprintf(line, sizeof(line), "RX %u LAST %02X",
+             (unsigned int)g_reply_diag_count,
+             (unsigned int)g_reply_diag_last);
+    oled_show_string(0, 2, line);
+    snprintf(line, sizeof(line), "ACK %s", state);
+    oled_show_string(0, 4, line);
+}
+
+/*
+ * 上位机回复包：A5 5A command frame_index_le checksum。
+ * command 为 OK(06) 或 RETRY(15)，checksum 为前 7 字节的字节和。
+ */
+static uint8 record_wait_reply(uint32 expected_index, uint16 timeout_ms, uint8 *command, uint8 diagnostic)
+{
+    uint8 data;
+    uint8 reply[RECORD_REPLY_SIZE];
+    uint8 count = 0;
+    uint16 elapsed = 0;
+
+    if(diagnostic)
+    {
+        g_reply_diag_count = 0;
+        g_reply_diag_last = 0;
+        g_reply_diag_state = 0;
+        record_show_reply_diag("HEADER ACK");
+    }
+
+    while(elapsed < timeout_ms)
+    {
+        while(uart_query_byte(UART_3, &data))
+        {
+            if(diagnostic)
+            {
+                g_reply_diag_count++;
+                g_reply_diag_last = data;
+            }
+            if(count == 0)
+            {
+                if(data == RECORD_REPLY_HEAD0)
+                    reply[count++] = data;
+                continue;
+            }
+            if(count == 1)
+            {
+                if(data == RECORD_REPLY_HEAD1)
+                    reply[count++] = data;
+                else
+                    count = (data == RECORD_REPLY_HEAD0) ? 1u : 0u;
+                continue;
+            }
+
+            reply[count++] = data;
+            if(count == RECORD_REPLY_SIZE)
+            {
+                uint8 sum = 0;
+                uint8 i;
+                for(i = 0; i < RECORD_REPLY_SIZE - 1u; i++) sum += reply[i];
+                if(sum == reply[RECORD_REPLY_SIZE - 1u]
+                   && get_u32(&reply[3]) == expected_index
+                   && (reply[2] == RECORD_REPLY_OK || reply[2] == RECORD_REPLY_RETRY))
+                {
+                    *command = reply[2];
+                    if(diagnostic)
+                    {
+                        g_reply_diag_state = 1;
+                        record_show_reply_diag("HEADER ACK");
+                    }
+                    return 1;
+                }
+                if(diagnostic)
+                {
+                    g_reply_diag_state = 2;
+                    record_show_reply_diag("HEADER ACK");
+                }
+                count = 0;
+            }
+        }
+        IWDG_ReloadCounter();
+        system_delay_ms(1);
+        elapsed++;
+    }
+    if(diagnostic)
+    {
+        g_reply_diag_state = 3;
+        record_show_reply_diag("HEADER ACK");
+    }
+    return 0;
+}
+
+/** 发送数据并等待上位机ACK，最多重试5次；收到OK返回1，否则返回0。 */
+static uint8 record_send_and_confirm(const uint8 *data, uint32 length, uint32 index, uint8 diagnostic)
+{
+    uint8 attempt;
+    uint8 command;
+
+    for(attempt = 0; attempt < RECORD_REPLY_MAX_RETRY; attempt++)
+    {
+        uart_write_buffer(UART_3, data, length);
+        record_uart_wait_tx_complete();
+        if(record_wait_reply(index, RECORD_REPLY_TIMEOUT_MS, &command, diagnostic)
+           && command == RECORD_REPLY_OK)
+            return 1;
+    }
+    return 0;
+}
+
+/** 单向发送一帧：包头发"SDFR"+帧号，随后跟完整帧数据；每帧发两份供上位机择优。 */
+static void record_send_frame_copies(const uint8 *frame, uint32 index)
+{
+    uint8 packet_header[RECORD_PACKET_HEADER_SIZE];
+    uint8 copy;
+
+    packet_header[0] = 'S';
+    packet_header[1] = 'D';
+    packet_header[2] = 'F';
+    packet_header[3] = 'R';
+    put_u32(&packet_header[4], index);
+
+    for(copy = 0; copy < RECORD_FRAME_COPIES; copy++)
+    {
+        uart_write_buffer(UART_3, packet_header, RECORD_PACKET_HEADER_SIZE);
+        uart_write_buffer(UART_3, frame, RECORD_FRAME_BYTES);
+    }
 }
 
 /** 回放进度显示：OLED 上显示已发送帧数、百分比和当前状态。 */
@@ -462,7 +639,7 @@ void SDRecord_Playback(void)
     uart_init(UART_3, SD_RECORD_UART_BAUD,
               UART3_MAP0_TX_B10, UART3_MAP0_RX_B11);
 
-    /* 先发送512字节记录头，电脑据此取得尺寸、帧数和每帧扇区数。 */
+    /* 单向发送记录头；后续每帧自带同步标记，不依赖电脑回复。 */
     uart_write_buffer(UART_3, g_record_buffer, SD_BLOCK_SIZE);
 
     for(i = 0; i < total; i++)
@@ -483,13 +660,14 @@ void SDRecord_Playback(void)
             break;
         }
 
-        uart_write_buffer(UART_3, g_record_buffer, RECORD_FRAME_BYTES);
+        record_send_frame_copies(g_record_buffer, i);
         IWDG_ReloadCounter();
         if((i % 5u) == 4u || i + 1u == total)
             playback_show("SENDING", i + 1u, total);
     }
 
     /* 回放结束后恢复原调试串口，便于后续断言和调试输出。 */
+    record_uart_wait_tx_complete();
     debug_init();
 
     if(failed)

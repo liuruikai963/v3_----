@@ -345,7 +345,7 @@ static void mc_steering_control(void) {
     right = (int16)right_value;
     // ── 最终限幅保护（防溢出）：内侧轮按 g_inner_min_speed 限幅 ──
     //  g_inner_min_speed 为负 = 允许内侧轮反转的最大幅度（如 -800），
-    //  为正 = 最低正转速度（如 500）。OLED 可调，范围 -3000~7000。
+    //  为正 = 最低正转速度（如 500）。OLED 可调，范围 -5000~7000。
     left  = clamp_i16(left,  g_inner_min_speed, MC_MOTOR_LIMIT);
     right = clamp_i16(right, g_inner_min_speed, MC_MOTOR_LIMIT);
 
@@ -594,7 +594,7 @@ void MotionControl_ApplyParams(void) {
     g_mc_gyro_kd = clamp_i16(g_mc_gyro_kd, 0, 30);
     g_gyro_kd = g_mc_gyro_kd;
 
-    g_mc_inner_min_speed = clamp_i16(g_mc_inner_min_speed, -3000, MC_MOTOR_LIMIT);
+    g_mc_inner_min_speed = clamp_i16(g_mc_inner_min_speed, -5000, MC_MOTOR_LIMIT);
     g_inner_min_speed = g_mc_inner_min_speed;
 
     // Kp/Kd范围0~500，Alpha范围0~1，MaxOut范围0~10000。

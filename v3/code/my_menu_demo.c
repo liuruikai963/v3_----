@@ -4,7 +4,7 @@
  *
  * my_menu_demo.c
  *
- *  菜单页面定义：test 页、Camera 页
+ *  菜单页面定义与 Auto Run 发车前摄像头预览
  */
 
 #include "my_menu_demo.h"
@@ -27,6 +27,7 @@
 #define SD_PROFILE_OTHER_OFFSET  4u      // 其他版使用倒数第4扇区
 #define SD_PROFILE_MAX_OFFSET    5u      // 极致版使用倒数第5扇区
 #define SD_PROFILE_UART_BAUD     460800u // 参数串口发送波特率（与回放一致），上位机按此接收
+#define UART_RX_TEST_BAUD        460800u // 仅 UART RX Test 使用，不影响 SD 回放/参数发送
 #define MOTOR_TEST_SPEED    1500
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
@@ -130,7 +131,7 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
     if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
     if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
-    if(p->inner_min_speed < -3000 || p->inner_min_speed > 7000) return 0;
+    if(p->inner_min_speed < -5000 || p->inner_min_speed > 7000) return 0;
     if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
     if(!sd_profile_float_valid(p->short_threshold, 0.0f, 5.0f)) return 0;
     if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 5.0f)) return 0;
@@ -686,23 +687,42 @@ void demo_load_from_sd(void)
     }
 }
 
-// ======================== 摄像头显示 ========================
+// ======================== Auto Run 发车前摄像头预览 ========================
 
-// 显示巡线控制实际使用的“原图 + 大津阈值”结果，按 LEAVE 返回菜单。
-// 本页面不重复计算大津法，也不重新初始化摄像头。
-void camera_start_display(void)
+/*
+ * 进入 Auto Run 时先确认摄像头图像。
+ * ENTER 进入 Run On/Off 页面；LEAVE 直接回主菜单。
+ * 预览循环结束后不再调用 oled_show_gray_image_flip()，因此 Run On 时
+ * OLED 不会显示摄像头图像，不占用额外显示算力。
+ */
+static void auto_run_camera_preview(void)
 {
     MotionControlStatus status;
     MotionControl_SetMode(MC_MODE_CAMERA_PREVIEW);
     oled_clear();
-    oled_show_string(0, 0, "Waiting camera");
+    oled_show_string(0, 0, "Camera Preview");
+    oled_show_string(0, 2, "ENTER: Auto Run");
+    oled_show_string(0, 4, "LEAVE: Main Menu");
 
     while(1)
     {
-        // 先检查退出键；即使摄像头没有帧，也不会卡在等待循环里。
-        if(key_scan() == 6)
+        char key = key_scan();
+
+        // 返回键：保持在主菜单（本函数由主菜单入口调用）。
+        if(key == 6)
         {
             break;
+        }
+
+        // 确认键：进入原有 Auto Run 的 Run On/Off 页面。
+        if(key == 5)
+        {
+            MotionControl_SetMode(MC_MODE_IDLE);
+            navigate[cntpage + 1] = &auto_run_page;
+            cntpage++;
+            auto_run_page.pos = 0;
+            MenuRender(1);
+            return;
         }
 
         if(mt9v03x_finish_flag)
@@ -722,6 +742,52 @@ void camera_start_display(void)
     }
 
     MotionControl_SetMode(MC_MODE_IDLE);
+    MenuRender(1);
+}
+
+/* UART3 B11 接收测试：460800，用于确认电脑 TX -> MCU RX 的回传链路是否正常。 */
+static void uart_rx_test_page(void)
+{
+    uint8 data;
+    char line[20];
+
+    MotionControl_SetMode(MC_MODE_IDLE);
+    uart_rx_interrupt(UART_3, 0);
+    uart_init(UART_3, UART_RX_TEST_BAUD,
+              UART3_MAP0_TX_B10, UART3_MAP0_RX_B11);
+
+    oled_clear();
+    oled_show_string(0, 0, "RX Test 460800");
+    oled_show_string(0, 2, "Send digit 0-9");
+    oled_show_string(0, 6, "K6: Exit");
+
+    while(1)
+    {
+        if(key_scan() == 6)
+            break;
+
+        if(uart_query_byte(UART_3, &data))
+        {
+            /* 串口助手通常发 ASCII '0'~'9'；也兼容直接发 0~9 原始字节。 */
+            if((data >= (uint8)'0' && data <= (uint8)'9') || data <= 9u)
+            {
+                uint8 digit = (data >= (uint8)'0') ? (uint8)(data - (uint8)'0') : data;
+                snprintf(line, sizeof(line), "RX: %u", (unsigned int)digit);
+                oled_show_string(0, 4, "                ");
+                oled_show_string(0, 4, line);
+            }
+            else
+            {
+                snprintf(line, sizeof(line), "ERROR: %02X", (unsigned int)data);
+                oled_show_string(0, 4, "                ");
+                oled_show_string(0, 4, line);
+            }
+        }
+
+        IWDG_ReloadCounter();
+    }
+
+    debug_init();
     MenuRender(1);
 }
 
@@ -813,10 +879,10 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Drive Tune",    &drive_tune_page);
     add_subpage(&main_page, " Data",         &data_page);
     //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
-    add_func(&main_page,  " Camera",         camera_start_display);
     add_func(&main_page,  " Motor Test",     motor_test_page);
     add_func(&main_page,  " Track Test",     track_test_page);
-    add_subpage(&main_page, " Auto Run",     &auto_run_page);
+    add_func(&main_page,  " Auto Run",       auto_run_camera_preview);
+    add_func(&main_page,  " UART RX Test",   uart_rx_test_page);
     add_subpage(&main_page, " SD Card",      &sd_card_page);
 
     // ---- SD参数版本：稳定/快速/极致各自可读取或覆盖保存 ----
