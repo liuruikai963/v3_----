@@ -17,7 +17,7 @@
  *
  * 回放协议：
  *   先发512字节记录头；每帧按"SDFR"+帧号+帧数据(2560B)发送，每帧发两份
- *   供上位机择优校验。ACK重传路径（A5 5A cmd idx chk）已保留供上位机使用。
+ *   供上位机择优校验（单向发送，不依赖上位机回复）。
  */
 
 #include "sd_record.h"
@@ -31,26 +31,17 @@
 
 #define RECORD_HEADER_MAGIC       (0x4E555253u)  /* 记录头魔数（小端字节序，即字符串 "SRUN"） */
 #define RECORD_FRAME_MAGIC        (0x454D5246u)  /* 单帧魔数（小端字节序，即字符串 "FRME"） */
-#define RECORD_VERSION            (0x0001u)
+#define RECORD_VERSION            (0x0002u)  /* v2：运行数据区新增1字节斜入状态(diag_state) */
 #define RECORD_HEADER_CRC_OFFSET  (SD_BLOCK_SIZE - 4u)              /* 记录头 CRC 存放在扇区最后 4 字节 */
 #define RECORD_FRAME_BYTES        (SD_RECORD_FRAME_SECTORS * SD_BLOCK_SIZE)  /* 单帧总字节数（5×512） */
 #define RECORD_FRAME_CRC_OFFSET   (RECORD_FRAME_BYTES - 4u)         /* 每帧 CRC 存放在帧数据最后 4 字节 */
 #define RECORD_FRAME_HEADER_SIZE  (40u)     /* 每帧固定帧头长度（字节） */
 #define RECORD_IMAGE_BYTES        ((SD_RECORD_IMAGE_W * SD_RECORD_IMAGE_H + 7u) / 8u)  /* 二值图按位打包后的字节数 */
 #define RECORD_LINE_BYTES         (SD_RECORD_IMAGE_H * 3u)          /* 左边界+右边界+中线，每行各占 1 字节 */
-#define RECORD_RUNTIME_BYTES      (32u)     /* 帧内运行数据区长度 */
+#define RECORD_RUNTIME_BYTES      (33u)     /* 帧内运行数据区长度 */
 #define RECORD_RUNTIME_OFFSET     (RECORD_FRAME_HEADER_SIZE + RECORD_IMAGE_BYTES + RECORD_LINE_BYTES)  /* 运行数据区相对帧首的偏移 */
-/* 上位机 ACK 回复协议：A5 5A cmd frame_index(4B小端) checksum(前7字节和) */
-#define RECORD_REPLY_HEAD0        (0xA5u)  /* 回复包起始字节 */
-#define RECORD_REPLY_HEAD1        (0x5Au)  /* 回复包第二字节 */
-#define RECORD_REPLY_OK           (0x06u)  /* 上位机回复：接收成功 */
-#define RECORD_REPLY_RETRY        (0x15u)  /* 上位机回复：数据错误，请重发 */
-#define RECORD_REPLY_SIZE         (8u)     /* 回复包总长（含校验字节） */
-#define RECORD_REPLY_HEADER       (0xFFFFFFFFu)  /* 预留：记录头同步标记（当前未使用） */
-#define RECORD_REPLY_TIMEOUT_MS   (1000u)  /* 等待上位机回复超时（毫秒） */
-#define RECORD_REPLY_MAX_RETRY    (5u)     /* 同一数据块最多重试次数 */
 #define RECORD_PACKET_HEADER_SIZE (8u)     /* 单向回放包帧头："SDFR"+帧号(4B小端) */
-#define RECORD_FRAME_COPIES       (2u)     /* 每帧发送份数（冗余，供上位机择优校验） */
+#define RECORD_FRAME_COPIES       (2u)     /* 每帧发送两份，供上位机择优校验 */
 
 /* 编译期约束：记录尺寸必须与摄像头一致，且单帧数据不能超出5个扇区。 */
 _Static_assert(SD_RECORD_IMAGE_W == MC_IMAGE_W, "SD record width must match camera");
@@ -66,9 +57,6 @@ static volatile uint8 g_record_session;                /* 1=本次记录会话�
 static volatile uint8 g_stop_pending;                  /* 1=有停止请求待主循环处理（写记录头） */
 static volatile SDRecordStopReason g_stop_reason;      /* 停止原因（用户/丢线/超时） */
 static SDRecordState g_record_state = SD_RECORD_STATE_READY;  /* 记录状态机 */
-static uint8 g_reply_diag_count;                       /* 调试：累计收到的ACK回复字节数 */
-static uint8 g_reply_diag_last;                        /* 调试：最近收到的ACK回复字节 */
-static uint8 g_reply_diag_state;                       /* 调试状态：0=WAIT, 1=OK, 2=ERR, 3=TIMEOUT */
 
 /** 小端方式写入 16 位无符号整数：低位在前，高位在后。 */
 static void put_u16(uint8 *p, uint16 v)
@@ -134,7 +122,7 @@ static uint32 record_crc32(const uint8 *data, uint32 length)
 
 /**
  * 检查 SD 卡是否有足够空间开始新记录。
- * 要求卡片总扇区数 > 记录区预留扇区数 + 3（卡尾 demo、Stable、Fast 参数扇区）。
+ * 要求卡片总扇区数 > 记录区预留扇区数 + 5（卡尾 Stable、Fast、Other、Max 参数扇区）。
  */
 static uint8 record_card_has_space(void)
 {
@@ -153,29 +141,30 @@ static uint8 record_write_header(SDRecordState state)
 {
     uint32 crc;
 
-    memset(g_record_buffer, 0xFF, SD_BLOCK_SIZE);
-    put_u32(&g_record_buffer[0], RECORD_HEADER_MAGIC);
-    put_u16(&g_record_buffer[4], RECORD_VERSION);
-    put_u16(&g_record_buffer[6], SD_BLOCK_SIZE);
-    put_u16(&g_record_buffer[8], SD_RECORD_IMAGE_W);
-    put_u16(&g_record_buffer[10], SD_RECORD_IMAGE_H);
-    put_u16(&g_record_buffer[12], SD_RECORD_FRAME_SECTORS);
-    put_u16(&g_record_buffer[14], SD_RECORD_FPS);
-    put_u32(&g_record_buffer[16], SD_RECORD_MAX_FRAMES);
-    put_u32(&g_record_buffer[20], g_record_frames);
-    put_u32(&g_record_buffer[24], (uint32)state);
-    put_u16(&g_record_buffer[28], RECORD_FRAME_HEADER_SIZE);
-    put_u16(&g_record_buffer[30], RECORD_RUNTIME_BYTES);
-    put_u32(&g_record_buffer[32], RECORD_IMAGE_BYTES);
-    put_u32(&g_record_buffer[36], RECORD_LINE_BYTES);
-    put_u32(&g_record_buffer[40], SD_RECORD_DATA_START);
-    put_u32(&g_record_buffer[44], SD_RECORD_RESERVED_SECTORS);
+    memset(g_record_buffer, 0xFF, SD_BLOCK_SIZE);   // 未用区域全部填充 0xFF
+    /* 记录头字段布局（偏移 0~47）：上位机按此偏移解析 */
+    put_u32(&g_record_buffer[0],  RECORD_HEADER_MAGIC);  // 偏移0：魔数 "SRUN"
+    put_u16(&g_record_buffer[4],  RECORD_VERSION);       // 偏移4：记录格式版本号
+    put_u16(&g_record_buffer[6],  SD_BLOCK_SIZE);        // 偏移6：扇区大小（512）
+    put_u16(&g_record_buffer[8],  SD_RECORD_IMAGE_W);    // 偏移8：记录图像宽度
+    put_u16(&g_record_buffer[10], SD_RECORD_IMAGE_H);    // 偏移10：记录图像高度
+    put_u16(&g_record_buffer[12], SD_RECORD_FRAME_SECTORS); // 偏移12：每帧扇区数
+    put_u16(&g_record_buffer[14], SD_RECORD_FPS);        // 偏移14：记录帧率
+    put_u32(&g_record_buffer[16], SD_RECORD_MAX_FRAMES); // 偏移16：最大帧数
+    put_u32(&g_record_buffer[20], g_record_frames);      // 偏移20：当前有效帧数（断电安全关键字段）
+    put_u32(&g_record_buffer[24], (uint32)state);        // 偏移24：记录结束状态（REC/STOP/LINE_LOST等）
+    put_u16(&g_record_buffer[28], RECORD_FRAME_HEADER_SIZE); // 偏移28：帧头长度
+    put_u16(&g_record_buffer[30], RECORD_RUNTIME_BYTES);     // 偏移30：帧内运行数据区长度
+    put_u32(&g_record_buffer[32], RECORD_IMAGE_BYTES);       // 偏移32：二值图字节数
+    put_u32(&g_record_buffer[36], RECORD_LINE_BYTES);        // 偏移36：三条线数据字节数
+    put_u32(&g_record_buffer[40], SD_RECORD_DATA_START);     // 偏移40：帧数据起始扇区号
+    put_u32(&g_record_buffer[44], SD_RECORD_RESERVED_SECTORS); // 偏移44：记录区预留总扇区数
 
-    crc = record_crc32(g_record_buffer, RECORD_HEADER_CRC_OFFSET);
-    put_u32(&g_record_buffer[RECORD_HEADER_CRC_OFFSET], crc);
+    crc = record_crc32(g_record_buffer, RECORD_HEADER_CRC_OFFSET); // 对前面所有字段算CRC
+    put_u32(&g_record_buffer[RECORD_HEADER_CRC_OFFSET], crc);      // 存入扇区末尾4字节
 
-    IWDG_ReloadCounter();
-    return sd_write_sector(g_record_buffer, 0, 1);
+    IWDG_ReloadCounter();               // 写卡耗时较长，先喂狗防复位
+    return sd_write_sector(g_record_buffer, 0, 1);  // 写入0号扇区（1个扇区）
 }
 
 /** 把列号限制在 [0, 图像宽度-1] 内，防止越界写入 SD 记录。 */
@@ -258,9 +247,10 @@ static void record_pack_frame(const MotionControlStatus *status)
     g_record_buffer[runtime_offset + 11] = (uint8)g_mc_aim_row;
     put_float(&g_record_buffer[runtime_offset + 12], status->pd_output);
     put_float(&g_record_buffer[runtime_offset + 16], status->gyro_output);
-    put_float(&g_record_buffer[runtime_offset + 20], status->slope);
+    put_float(&g_record_buffer[runtime_offset + 20], status->lock_row);
     put_float(&g_record_buffer[runtime_offset + 24], status->gyro_z);
     put_u32(&g_record_buffer[runtime_offset + 28], g_record_frames);
+    g_record_buffer[runtime_offset + 32] = status->diag_state;
 
     crc = record_crc32(g_record_buffer, RECORD_FRAME_CRC_OFFSET);
     put_u32(&g_record_buffer[RECORD_FRAME_CRC_OFFSET], crc);
@@ -451,124 +441,6 @@ static void record_uart_wait_tx_complete(void)
     }
 }
 
-/** 调试显示：把ACK回复状态（WAIT/OK/ERR/TIMEOUT）与收到字节数显示到OLED。 */
-static void record_show_reply_diag(const char *title)
-{
-    char line[22];
-    const char *state = "WAIT";
-
-    if(g_reply_diag_state == 1u) state = "OK";
-    else if(g_reply_diag_state == 2u) state = "ERR";
-    else if(g_reply_diag_state == 3u) state = "TIMEOUT";
-
-    oled_clear();
-    oled_show_string(0, 0, (char *)title);
-    snprintf(line, sizeof(line), "RX %u LAST %02X",
-             (unsigned int)g_reply_diag_count,
-             (unsigned int)g_reply_diag_last);
-    oled_show_string(0, 2, line);
-    snprintf(line, sizeof(line), "ACK %s", state);
-    oled_show_string(0, 4, line);
-}
-
-/*
- * 上位机回复包：A5 5A command frame_index_le checksum。
- * command 为 OK(06) 或 RETRY(15)，checksum 为前 7 字节的字节和。
- */
-static uint8 record_wait_reply(uint32 expected_index, uint16 timeout_ms, uint8 *command, uint8 diagnostic)
-{
-    uint8 data;
-    uint8 reply[RECORD_REPLY_SIZE];
-    uint8 count = 0;
-    uint16 elapsed = 0;
-
-    if(diagnostic)
-    {
-        g_reply_diag_count = 0;
-        g_reply_diag_last = 0;
-        g_reply_diag_state = 0;
-        record_show_reply_diag("HEADER ACK");
-    }
-
-    while(elapsed < timeout_ms)
-    {
-        while(uart_query_byte(UART_3, &data))
-        {
-            if(diagnostic)
-            {
-                g_reply_diag_count++;
-                g_reply_diag_last = data;
-            }
-            if(count == 0)
-            {
-                if(data == RECORD_REPLY_HEAD0)
-                    reply[count++] = data;
-                continue;
-            }
-            if(count == 1)
-            {
-                if(data == RECORD_REPLY_HEAD1)
-                    reply[count++] = data;
-                else
-                    count = (data == RECORD_REPLY_HEAD0) ? 1u : 0u;
-                continue;
-            }
-
-            reply[count++] = data;
-            if(count == RECORD_REPLY_SIZE)
-            {
-                uint8 sum = 0;
-                uint8 i;
-                for(i = 0; i < RECORD_REPLY_SIZE - 1u; i++) sum += reply[i];
-                if(sum == reply[RECORD_REPLY_SIZE - 1u]
-                   && get_u32(&reply[3]) == expected_index
-                   && (reply[2] == RECORD_REPLY_OK || reply[2] == RECORD_REPLY_RETRY))
-                {
-                    *command = reply[2];
-                    if(diagnostic)
-                    {
-                        g_reply_diag_state = 1;
-                        record_show_reply_diag("HEADER ACK");
-                    }
-                    return 1;
-                }
-                if(diagnostic)
-                {
-                    g_reply_diag_state = 2;
-                    record_show_reply_diag("HEADER ACK");
-                }
-                count = 0;
-            }
-        }
-        IWDG_ReloadCounter();
-        system_delay_ms(1);
-        elapsed++;
-    }
-    if(diagnostic)
-    {
-        g_reply_diag_state = 3;
-        record_show_reply_diag("HEADER ACK");
-    }
-    return 0;
-}
-
-/** 发送数据并等待上位机ACK，最多重试5次；收到OK返回1，否则返回0。 */
-static uint8 record_send_and_confirm(const uint8 *data, uint32 length, uint32 index, uint8 diagnostic)
-{
-    uint8 attempt;
-    uint8 command;
-
-    for(attempt = 0; attempt < RECORD_REPLY_MAX_RETRY; attempt++)
-    {
-        uart_write_buffer(UART_3, data, length);
-        record_uart_wait_tx_complete();
-        if(record_wait_reply(index, RECORD_REPLY_TIMEOUT_MS, &command, diagnostic)
-           && command == RECORD_REPLY_OK)
-            return 1;
-    }
-    return 0;
-}
-
 /** 单向发送一帧：包头发"SDFR"+帧号，随后跟完整帧数据；每帧发两份供上位机择优。 */
 static void record_send_frame_copies(const uint8 *frame, uint32 index)
 {
@@ -606,7 +478,7 @@ static void playback_show(const char *state, uint32 sent, uint32 total)
 }
 
 /**
- * 把 SD 卡中本次有效记录通过 UART3（B10/B11，460800 波特率）发送给上位机。
+ * 把 SD 卡中本次有效记录通过 UART3（B10/B11，921600 波特率）发送给上位机。
  * 先发送 512 字节记录头，再逐帧校验并发送；按 K6 键可随时中止。
  * 结束后恢复原调试串口。
  */

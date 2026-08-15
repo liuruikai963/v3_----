@@ -57,6 +57,7 @@
 #define _zf_device_imu660ra_h_
 
 #include "zf_common_typedef.h"
+#include "board_config.h"
 
 #define IMU660RA_USE_SOFT_IIC       (0)                                         // 默认使用硬件 SPI 方式驱动
 #if IMU660RA_USE_SOFT_IIC                                                       // 这两段 颜色正常的才是正确的 颜色灰的就是没有用的
@@ -69,14 +70,17 @@
 
 //====================================================硬件 SPI 驱动====================================================
 #define IMU660RA_SPI_SPEED          (10*1000*1000)                              // 硬件 SPI 速率
-#define IMU660RA_SPI                SPI_3                                       // 硬件 SPI 号
-#define IMU660RA_SPC_PIN            SPI3_MAP0_SCK_B3                            // 硬件 SPI SCK 引脚
-#define IMU660RA_SDI_PIN            SPI3_MAP0_MOSI_B5                           // 硬件 SPI MOSI 引脚
-#define IMU660RA_SDO_PIN            SPI3_MAP0_MISO_B4                           // 硬件 SPI MISO 引脚
 
+// 引脚由 board_config.h 统一管理（两套硬件方案切换）
+#define IMU660RA_SPI                BOARD_IMU_SPI                               // 硬件 SPI 号
+#define IMU660RA_SPC_PIN            BOARD_IMU_SPC_PIN                           // 硬件 SPI SCK 引脚
+#define IMU660RA_SDI_PIN            BOARD_IMU_SDI_PIN                           // 硬件 SPI MOSI 引脚
+#define IMU660RA_SDO_PIN            BOARD_IMU_SDO_PIN                           // 硬件 SPI MISO 引脚
 //====================================================硬件 SPI 驱动====================================================
 #endif
-#define IMU660RA_CS_PIN             (C10)                                       // CS 片选引脚
+
+// 引脚由 board_config.h 统一管理（两套硬件方案切换）
+#define IMU660RA_CS_PIN             (BOARD_IMU_CS_PIN)                          // CS 片选引脚
 #define IMU660RA_CS(x)              ((x) ? (gpio_high(IMU660RA_CS_PIN)) : (gpio_low(IMU660RA_CS_PIN)))
 
 typedef enum

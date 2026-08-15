@@ -142,6 +142,7 @@
 #include "my_menu_demo.h"
 #include "Motion Control.h"
 #include "Scene_optimization_algorithm.h"
+#include "board_config.h"
 //=================================================== 用户工程自定义业务文件 ===================================================
 
 #endif

@@ -41,12 +41,6 @@ uint8 sd_spi_rw(uint8 data)
     return rx;
 }
 
-// 学长库函数名兼容，底层仍使用本项目硬件 SPI2。
-uint8 sd_spiReadWrite(uint8 data)
-{
-    return sd_spi_rw(data);
-}
-
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     切换到初始化低速
 //-------------------------------------------------------------------------------------------------------------------
@@ -421,15 +415,7 @@ static uint8 sd_write_disk_core(const uint8 *buf, uint32 sector, uint32 count)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     学长公开读接口
-//-------------------------------------------------------------------------------------------------------------------
-SDHCRES sd_ReadDisk(uint8 *buf, uint32 sector, uint8 count)
-{
-    return (SDHCRES)sd_read_disk_core(buf, sector, count);
-}
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     保留本地原有扇区读写接口，内部统一调用学长流程
+// 函数简介     统一扇区读写入口（原学长/本地多套接口名统一收口到这里）
 //-------------------------------------------------------------------------------------------------------------------
 uint8 sd_read_sector(uint8 *buf, uint32 sector, uint32 count)
 {
@@ -437,21 +423,6 @@ uint8 sd_read_sector(uint8 *buf, uint32 sector, uint32 count)
 }
 
 uint8 sd_write_sector(const uint8 *buf, uint32 sector, uint32 count)
-{
-    return sd_write_disk_core(buf, sector, count);
-}
-
-uint8 SD_read_sector_data(uint8 *buf, uint32 sector, uint32 count)
-{
-    return sd_read_disk_core(buf, sector, count);
-}
-
-uint8 SD_write_sector_data(uint8 *buf, uint32 sector, uint32 count)
-{
-    return sd_write_disk_core(buf, sector, count);
-}
-
-uint8 sd_WriteDisk(const uint8 *buf, uint32 sector, uint32 count)
 {
     return sd_write_disk_core(buf, sector, count);
 }
@@ -476,7 +447,7 @@ void sd_boot_test(void)
         return;
     }
 
-    result = SD_read_sector_data(sd_test_buffer, 0, 1);
+    result = sd_read_sector(sd_test_buffer, 0, 1);
     oled_clear();
     if(result == 0)
     {

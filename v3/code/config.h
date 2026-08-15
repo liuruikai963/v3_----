@@ -44,18 +44,20 @@ extern uint8       imu_init_ok;
 extern int16  g_mc_straight_cruise_speed;
 extern int16  g_mc_curve_cruise_speed;
 extern int16  g_mc_short_cruise_speed;
+extern int16  g_mc_brake_cruise_speed;   // 大减速巡航速度（长直道后进减速区使用）
 extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
 extern int16  g_mc_auto_run_timeout;
 extern float  g_mc_dev_lpf_alpha;
-extern float  g_mc_short_threshold;
-extern float  g_mc_curve_threshold;
+extern int16  g_mc_curve_row_threshold;
+extern int16  g_mc_short_row_threshold;
 extern int16  g_mc_gyro_kd;
 extern int16  g_mc_inner_min_speed;   // 内侧轮速度下限：负=允许反转幅度，正=最低正转（仅OLED调节，不存Flash/SD卡）
 extern tag_PD_T g_straight_pd;
 extern tag_PD_T g_short_pd;
 extern tag_PD_T g_curve_pd;
+extern tag_PD_T g_brake_pd;           // 大减速PD（长直道后进减速区使用）
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

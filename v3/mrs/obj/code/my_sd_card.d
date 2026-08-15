@@ -63,6 +63,8 @@ code/my_sd_card.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/my_sd_card.c \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_type.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_wireless_uart.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_oled.h \
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h \
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_scc8660_dvp.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_bluetooth_ch9141.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_wireless_ch573.h \
@@ -93,7 +95,8 @@ code/my_sd_card.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/my_sd_card.c \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/menu.h \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/Motion\ Control.h \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/Scene_optimization_algorithm.h \
- D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h \
+ D:/MRS/project/summer/ÂãÆ¬/v3/code/board_config.h
 
 D:/MRS/project/summer/ÂãÆ¬/v3/code/my_sd_card.h:
 
@@ -223,6 +226,10 @@ D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_wireless_uart.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_oled.h:
 
+D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h:
+
+D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h:
+
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_scc8660_dvp.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_bluetooth_ch9141.h:
@@ -284,3 +291,5 @@ D:\MRS\project\summer\ÂãÆ¬\v3\code/Motion\ Control.h:
 D:\MRS\project\summer\ÂãÆ¬\v3\code/Scene_optimization_algorithm.h:
 
 D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h:
+
+D:/MRS/project/summer/ÂãÆ¬/v3/code/board_config.h:

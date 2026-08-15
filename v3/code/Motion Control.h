@@ -38,9 +38,11 @@ typedef enum
 
 typedef enum
 {
-    MC_ROAD_STRAIGHT = 0,
-    MC_ROAD_SHORT_STRAIGHT,
-    MC_ROAD_CURVE
+    MC_ROAD_SHORT_STRAIGHT = 0,  // 短直道：直道判定 + 连续直道帧数 < 35（复用直道PD/速度）
+    MC_ROAD_LONG_STRAIGHT,       // 长直道：直道判定 + 连续直道帧数 ≥ 35（复用直道PD/速度）
+    MC_ROAD_SMALL_BRAKE,         // 小减速：减速区 + 前驱非长直道（复用短直道PD/速度）
+    MC_ROAD_BIG_BRAKE,           // 大减速：减速区 + 前驱长直道（使用大减速PD/速度）
+    MC_ROAD_CURVE                // 弯道：交点行 ≤ 弯道阈值
 } MotionRoadType;
 
 // OLED 和调试模块一次取得完整状态，避免大量零散 Getter。
@@ -56,7 +58,7 @@ typedef struct
     float gyro_z;
     float pd_output;
     float gyro_output;
-    float slope;
+    float lock_row;               // 当前锁定侧交点行号，-1 表示无交点
     MotionRoadType road_type;
 
     int16 motor_left;
@@ -66,6 +68,7 @@ typedef struct
     uint8 near_avg;
     uint8 auto_run_locked;
     uint8 cross_active;         // 十字补线激活标志
+    uint8 diag_state;           // 斜入状态：0无 1左有效 2右有效 3左无效 4右无效
 } MotionControlStatus;
 
 // Scene_optimization_algorithm 当前仍直接使用以下边界结果。

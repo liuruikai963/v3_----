@@ -7,6 +7,7 @@
  *   1. 四个独立拐点检测函数（公开，纯输入→输出）
  *   2. FindCrossTurnPoint() 调度四个差分检测
  *   3. CrossLineRepair() 四拐点优先，缺少下拐点时按侧降级拟合补线
+ *   4. 斜入十字：判型/二次扫线/尖点/有效性/合并（DiagonalCross* 系列，封装可复用）
  *
  * 拐点定义（row[0]=近车, row[69]=远）：
  *   lefty[0]  = 左下拐点y（近处，左边界向右突变，小y）
@@ -18,6 +19,7 @@
 #include "Scene_optimization_algorithm.h"
 #include "Motion Control.h"
 #include "zf_common_headfile.h"
+#include <string.h>
 
 // ==================== 可调判定阈值 ====================
 
@@ -25,9 +27,23 @@
 #define SC_CROSS_PAIR_ROW_DIFF      30   // 十字：左右同类拐点允许的最大行差
 #define SC_CROSS_MAX_GROUPS           4   // 一帧最多保存4组已配对十字
 #define SC_UPPER_FIT_POINTS          8   // 仅有上拐点的一侧：向远处取8个真实边界点
-#define SC_UPPER_STOP_VALID_ROWS     5   // 向近处补线时，遇到连续5行真实边界后停止
+#define SC_UPPER_STOP_VALID_ROWS    10   // 向近处补线时，遇到连续10行真实边界后停止（与上位机一致）
 #define SC_RETURN_LINE_MIN_VALID     3   // 归线：截止前至少连续找到3行真实边界
 #define SC_RETURN_LINE_JUMP         20   // 归线：真实边界跳到默认值的最小突变量
+
+// ==================== 斜入十字参数（与上位机一致） ====================
+
+#define SC_DIAG_SCAN_END           60   // 判型扫描行数上限：i ∈ [1, 60)
+#define SC_DIAG_SPLIT              30   // 判型近/远半场分界：i<30 近场投票，i>=30 远场一击
+#define SC_DIAG_VOTE_THRESHOLD      8   // 判型阈值：cnt > 8 触发（等价9行阈值）
+#define SC_DIAG_BIAS               34   // 越线比较偏置：左斜入右线 +bias、右斜入左线 -bias
+#define SC_DIAG_CORNER_START        5   // 二次扫线起始行
+#define SC_DIAG_CORNER_END         65   // 二次扫线结束行（扫到第64行）
+#define SC_DIAG_CORNER_JUMP        15   // 二次扫线突变阈值
+#define SC_DIAG_COL_DIFF_MAX       45   // 有效性：新上拐点与下拐点列差上限
+#define SC_DIAG_VALID_ROWS_WIN     20   // 有效性：按斜入侧统计的底部行窗口
+#define SC_DIAG_VALID_ROWS_MIN     15   // 有效性：窗口内有效行数需 > 此值（即≥16）
+#define SC_DIAG_SHARP_ROWS          2   // 有效性：尖点上下各需单调的行数（允许相等）
 
 // ==================== 全局变量 ====================
 
@@ -38,6 +54,8 @@ typedef struct {
     int16 right_up;
     uint8 left_down_found;
     uint8 right_down_found;
+    uint8 left_up_found;
+    uint8 right_up_found;
 } sc_cross_group_t;
 
 static sc_cross_group_t g_cross_groups[SC_CROSS_MAX_GROUPS];
@@ -200,8 +218,8 @@ int16 FindLeftDownCornerFromUp(const int16 *left_edge,
     if (up_row <= 0 || up_row > H - 2) return -1;
 
     for (i = up_row - 1; i >= 1; i--) {
-        if (sc_abs(left_edge[i] - left_edge[i - 1]) < 5
-         && sc_abs(left_edge[i + 1] - left_edge[i]) < 5
+        if (sc_abs(left_edge[i] - left_edge[i - 1]) < 3
+         && sc_abs(left_edge[i + 1] - left_edge[i]) < 3
          && (left_edge[i + 2] - left_edge[i + 1]) > 3        // 向右突变
          && boundary_left[i + 1]                              // 真实跳变边界
          && left_edge[i + 1] < W - 8)
@@ -232,8 +250,8 @@ int16 FindRightDownCornerFromUp(const int16 *right_edge,
     if (up_row <= 0 || up_row > H - 2) return -1;
 
     for (i = up_row - 1; i >= 1; i--) {
-        if (sc_abs(right_edge[i] - right_edge[i - 1]) < 5
-         && sc_abs(right_edge[i + 1] - right_edge[i]) < 5
+        if (sc_abs(right_edge[i] - right_edge[i - 1]) < 3
+         && sc_abs(right_edge[i + 1] - right_edge[i]) < 3
          && (right_edge[i + 2] - right_edge[i + 1]) < -3    // 向左突变
          && boundary_right[i + 1]
          && right_edge[i + 1] > 2)
@@ -470,47 +488,100 @@ void FindCrossTurnPoint(void)
 {
     int16 H = MC_IMAGE_H;
     int16 W = MC_IMAGE_W;
-    int16 left_search = -1;
-    int16 right_search = -1;
-    int16 left_up;
-    int16 right_up;
+    int16 left_ups[SC_CROSS_MAX_GROUPS * 2];
+    int16 right_ups[SC_CROSS_MAX_GROUPS * 2];
+    int8 left_up_count = 0;
+    int8 right_up_count = 0;
+    int8 paired_left[SC_CROSS_MAX_GROUPS * 2] = {0};
+    int8 paired_right[SC_CROSS_MAX_GROUPS * 2] = {0};
+    int16 search = -1;
+    int8 li = 0;
+    int8 ri = 0;
 
-    // 复位所有拐点标志和坐标
     g_cross_group_count = 0;
 
-    // 计算有效起始行（row0=近车，白列从 row0 开始向下延伸）
-    (void)H;
-    (void)W;
+    // ── 第一步：收集所有左上拐点 ──
+    search = -1;
+    while (left_up_count < SC_CROSS_MAX_GROUPS * 2) {
+        int16 up = FindLeftUpCorner(g_left_edge, g_boundary_left,
+                                    search, H, W, -1);
+        if (up < 0) break;
+        left_ups[left_up_count++] = up;
+        search = up;
+    }
 
-    // ── 差分法检测四个拐点：先找上拐点（无依赖），再从上拐点向近处反向找下拐点 ──
-    while (g_cross_group_count < SC_CROSS_MAX_GROUPS) {
-        left_up = FindLeftUpCorner(g_left_edge, g_boundary_left,
-                                   left_search, H, W, -1);
-        right_up = FindRightUpCorner(g_right_edge, g_boundary_right,
-                                     right_search, H, W, -1);
-        if (left_up < 0 || right_up < 0) break;
+    // ── 第二步：收集所有右上拐点 ──
+    search = -1;
+    while (right_up_count < SC_CROSS_MAX_GROUPS * 2) {
+        int16 up = FindRightUpCorner(g_right_edge, g_boundary_right,
+                                     search, H, W, -1);
+        if (up < 0) break;
+        right_ups[right_up_count++] = up;
+        search = up;
+    }
 
-        if (sc_abs(left_up - right_up) > SC_CROSS_PAIR_ROW_DIFF) {
-            if (left_up < right_up) left_search = left_up;
-            else right_search = right_up;
+    // ── 第三步：双拐点配对（左右上拐点行差 ≤ 30）──
+    while (li < left_up_count && ri < right_up_count
+           && g_cross_group_count < SC_CROSS_MAX_GROUPS) {
+        int16 lu = left_ups[li];
+        int16 ru = right_ups[ri];
+        if (sc_abs(lu - ru) > SC_CROSS_PAIR_ROW_DIFF) {
+            if (lu < ru) li++;
+            else ri++;
             continue;
         }
 
-        g_cross_groups[g_cross_group_count].left_up = left_up;
-        g_cross_groups[g_cross_group_count].right_up = right_up;
+        g_cross_groups[g_cross_group_count].left_up = lu;
+        g_cross_groups[g_cross_group_count].right_up = ru;
         g_cross_groups[g_cross_group_count].left_down =
-            FindLeftDownCornerFromUp(g_left_edge, g_boundary_left,
-                                     left_up, H, W);
+            FindLeftDownCornerFromUp(g_left_edge, g_boundary_left, lu, H, W);
         g_cross_groups[g_cross_group_count].right_down =
-            FindRightDownCornerFromUp(g_right_edge, g_boundary_right,
-                                      right_up, H, W);
+            FindRightDownCornerFromUp(g_right_edge, g_boundary_right, ru, H, W);
         g_cross_groups[g_cross_group_count].left_down_found =
             g_cross_groups[g_cross_group_count].left_down >= 0;
         g_cross_groups[g_cross_group_count].right_down_found =
             g_cross_groups[g_cross_group_count].right_down >= 0;
+        g_cross_groups[g_cross_group_count].left_up_found = 1;
+        g_cross_groups[g_cross_group_count].right_up_found = 1;
         g_cross_group_count++;
-        left_search = left_up;
-        right_search = right_up;
+        paired_left[li] = 1;
+        paired_right[ri] = 1;
+        li++;
+        ri++;
+    }
+    // 未配对的上拐点也生成单侧拐点组：供“单侧上下拐点对”补线使用
+    // （仅当该侧同时找到下拐点时才在 repair_cross_group 中触发补线）。
+    for (li = 0; li < left_up_count; li++) {
+        if (paired_left[li] || g_cross_group_count >= SC_CROSS_MAX_GROUPS)
+            continue;
+        g_cross_groups[g_cross_group_count].left_up = left_ups[li];
+        g_cross_groups[g_cross_group_count].left_down =
+            FindLeftDownCornerFromUp(g_left_edge, g_boundary_left,
+                                     left_ups[li], H, W);
+        g_cross_groups[g_cross_group_count].left_down_found =
+            g_cross_groups[g_cross_group_count].left_down >= 0;
+        g_cross_groups[g_cross_group_count].left_up_found = 1;
+        g_cross_groups[g_cross_group_count].right_down = -1;
+        g_cross_groups[g_cross_group_count].right_up = -1;
+        g_cross_groups[g_cross_group_count].right_down_found = 0;
+        g_cross_groups[g_cross_group_count].right_up_found = 0;
+        g_cross_group_count++;
+    }
+    for (ri = 0; ri < right_up_count; ri++) {
+        if (paired_right[ri] || g_cross_group_count >= SC_CROSS_MAX_GROUPS)
+            continue;
+        g_cross_groups[g_cross_group_count].right_up = right_ups[ri];
+        g_cross_groups[g_cross_group_count].right_down =
+            FindRightDownCornerFromUp(g_right_edge, g_boundary_right,
+                                      right_ups[ri], H, W);
+        g_cross_groups[g_cross_group_count].right_down_found =
+            g_cross_groups[g_cross_group_count].right_down >= 0;
+        g_cross_groups[g_cross_group_count].right_up_found = 1;
+        g_cross_groups[g_cross_group_count].left_down = -1;
+        g_cross_groups[g_cross_group_count].left_up = -1;
+        g_cross_groups[g_cross_group_count].left_down_found = 0;
+        g_cross_groups[g_cross_group_count].left_up_found = 0;
+        g_cross_group_count++;
     }
 }
 
@@ -546,6 +617,7 @@ static uint8 repair_cross_group(const sc_cross_group_t *group)
     uint8 left_longest_lost = 0;
     uint8 right_longest_lost = 0;
     uint8 four_corner_trigger;
+    uint8 single_side_pair;
 
     if (group == 0) return 0;
     lefty[0] = group->left_down;
@@ -554,8 +626,8 @@ static uint8 repair_cross_group(const sc_cross_group_t *group)
     righty[1] = group->right_up;
     l_down_flag = group->left_down_found;
     r_down_flag = group->right_down_found;
-    l_up_flag = 1;
-    r_up_flag = 1;
+    l_up_flag = group->left_up_found;
+    r_up_flag = group->right_up_found;
 
     // ── 左右边界独立统计最大连续丢线行数 ──
     for (i = 0; i < MC_IMAGE_H; i++) {
@@ -620,38 +692,60 @@ static uint8 repair_cross_group(const sc_cross_group_t *group)
     }
 
     /*
-     * 四拐点条件未通过时，只要左右上拐点都可靠，就左右独立选择拟合方式：
+     * 四拐点条件未通过时降级补线（双上拐点配对组 或 单侧上下拐点对）：
      *   - 该侧上下拐点成对：仍用两个拐点确定的4个采样点；
-     *   - 该侧只有上拐点：改用上拐点远端连续8个真实边界点。
+     *   - 该侧只有上拐点（缺下拐点）：改用上拐点远端连续8个真实边界点。
+     * 注：单上拐点（无配对下拐点）仍不补线。
      */
-    if (l_up_flag && r_up_flag
-     && sc_abs(lefty[1] - righty[1]) <= SC_CROSS_PAIR_ROW_DIFF) {
-        int16 left_start, right_start;
-        float left_b, left_a, right_b, right_a;
-        uint8 left_ready;
-        uint8 right_ready;
+    single_side_pair =
+        (l_down_flag && l_up_flag && lefty[0] >= 2
+         && lefty[1] <= MC_IMAGE_H - 3 && lefty[0] < lefty[1])
+     || (r_down_flag && r_up_flag && righty[0] >= 2
+         && righty[1] <= MC_IMAGE_H - 3 && righty[0] < righty[1]);
 
-        left_ready = prepare_hybrid_side_fit(
-            1, l_down_flag, lefty[0], lefty[1], g_boundary_left,
-            &left_start, &left_b, &left_a);
-        right_ready = prepare_hybrid_side_fit(
-            2, r_down_flag, righty[0], righty[1], g_boundary_right,
-            &right_start, &right_b, &right_a);
+    if ((l_up_flag && r_up_flag) || single_side_pair) {
+        int16 left_start = 0, right_start = 0;
+        float left_b = 0.0f, left_a = 0.0f, right_b = 0.0f, right_a = 0.0f;
+        uint8 left_ready = 0;
+        uint8 right_ready = 0;
+        int16 start, end;
 
-        // 两侧拟合参数都可靠后才真正覆盖，避免只补一边造成中线偏移。
-        if (left_ready && right_ready) {
-            int16 start = left_start < right_start ? left_start : right_start;
-            int16 end = lefty[1] > righty[1] ? lefty[1] : righty[1];
+        if (l_up_flag) {
+            left_ready = prepare_hybrid_side_fit(
+                1, l_down_flag, lefty[0], lefty[1], g_boundary_left,
+                &left_start, &left_b, &left_a);
+        }
+        if (r_up_flag) {
+            right_ready = prepare_hybrid_side_fit(
+                2, r_down_flag, righty[0], righty[1], g_boundary_right,
+                &right_start, &right_b, &right_a);
+        }
 
-            run(1, left_start, lefty[1], left_b, left_a);
-            run(2, right_start, righty[1], right_b, right_a);
-            flagl = 1;
-            flagr = 1;
+        // 与上位机一致：至少一侧ready就补那侧，不要求两侧都ready。
+        if (left_ready || right_ready) {
+            if (left_ready) {
+                run(1, left_start, lefty[1], left_b, left_a);
+                flagl = 1;
+            }
+            if (right_ready) {
+                run(2, right_start, righty[1], right_b, right_a);
+                flagr = 1;
+            }
 
-            // 与上位机一致：任意一侧发生补线的行都重新取左右边界平均。
+            // 任意一侧发生补线的行都重新取左右边界平均。
+            start = MC_IMAGE_H;
+            end = 0;
+            if (left_ready) {
+                if (left_start < start) start = left_start;
+                if (lefty[1] > end) end = lefty[1];
+            }
+            if (right_ready) {
+                if (right_start < start) start = right_start;
+                if (righty[1] > end) end = righty[1];
+            }
             for (i = start; i < end; i++) {
-                if ((i >= left_start && i < lefty[1])
-                 || (i >= right_start && i < righty[1])) {
+                if ((left_ready && i >= left_start && i < lefty[1])
+                 || (right_ready && i >= right_start && i < righty[1])) {
                     g_center_line[i] =
                         (int16)((g_left_edge[i] + g_right_edge[i]) / 2);
                 }
@@ -707,4 +801,471 @@ void BoundaryReturnLineRepair(void)
 
     for (row = center_start; row < MC_IMAGE_H; row++)
         g_center_line[row] = (g_left_edge[row] + g_right_edge[row]) / 2;
+}
+
+// ==================== 斜入十字：判型 / 找拐点 / 有效性 / 整帧处理 ====================
+
+/* 斜入原始边界/ok 备份（供有效性检查与“无效回退普通十字”使用） */
+static int16 g_diag_raw_left[MC_IMAGE_H];
+static int16 g_diag_raw_right[MC_IMAGE_H];
+static int16 g_diag_raw_center[MC_IMAGE_H];
+static uint8 g_diag_raw_left_found[MC_IMAGE_H];
+static uint8 g_diag_raw_right_found[MC_IMAGE_H];
+
+uint8 g_diag_state = 0;   /* 0无 1左有效 2右有效 3左无效 4右无效 */
+uint8 g_diag_zone = 0;    /* 0近半场 1远半场 */
+
+static uint8 diag_left_found(const int16 *left, const uint8 *left_found,
+                             int16 width, int16 row)
+{
+    return left_found[row] && left[row] < width - 2;
+}
+
+static uint8 diag_right_found(const int16 *right, const uint8 *right_found,
+                              int16 row)
+{
+    return right_found[row] && right[row] > 1;
+}
+
+static void diag_save_raw(void)
+{
+    memcpy(g_diag_raw_left, g_left_edge,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_diag_raw_right, g_right_edge,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_diag_raw_center, g_center_line,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_diag_raw_left_found, g_boundary_left,
+           (size_t)MC_IMAGE_H * sizeof(uint8));
+    memcpy(g_diag_raw_right_found, g_boundary_right,
+           (size_t)MC_IMAGE_H * sizeof(uint8));
+}
+
+static void diag_restore_raw(void)
+{
+    memcpy(g_left_edge, g_diag_raw_left,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_right_edge, g_diag_raw_right,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_center_line, g_diag_raw_center,
+           (size_t)MC_IMAGE_H * sizeof(int16));
+    memcpy(g_boundary_left, g_diag_raw_left_found,
+           (size_t)MC_IMAGE_H * sizeof(uint8));
+    memcpy(g_boundary_right, g_diag_raw_right_found,
+           (size_t)MC_IMAGE_H * sizeof(uint8));
+}
+
+/*
+ * DiagonalCrossDetect —— 斜入十字判型（纯函数）
+ *
+ * 移植上位机 _detect_diagonal_cross：
+ *   近半场（i < SC_DIAG_SPLIT）逐行投票；强特征（底部对侧线真实存在）置9再+1；
+ *   远半场命中一次即 break 定型（zone=1）。
+ *   左斜入：底部右线丢、左线在，上方右线 +bias 越过近端中线；
+ *   右斜入：镜像，左线 -bias 越过近端中线。
+ */
+uint8 DiagonalCrossDetect(const int16 *left, const int16 *right,
+                          const int16 *center,
+                          const uint8 *left_found, const uint8 *right_found,
+                          int16 height, int16 width, uint8 *zone)
+{
+    int16 i;
+    int16 scan_end = SC_DIAG_SCAN_END;
+    int16 split = SC_DIAG_SPLIT;
+    int8 cnt_left = 0;
+    int8 cnt_right = 0;
+    uint8 zone_out = 0;
+
+    if (left == 0 || right == 0 || center == 0
+     || left_found == 0 || right_found == 0) {
+        if (zone) *zone = 0;
+        return SC_DIAG_NONE;
+    }
+    if (scan_end > height) scan_end = height;
+    if (split > scan_end) split = scan_end;
+
+    for (i = 1; i < scan_end; i++) {
+        if (i < split) {
+            /* ── 近半场：逐行投票 ── */
+            uint8 left_hit =
+                ((!right_found[i] && diag_left_found(left, left_found, width, i)
+                  && !right_found[4] && !right_found[5] && !right_found[6]
+                  && i + 2 < height
+                  && right[i + 1] + SC_DIAG_BIAS > center[0]
+                  && right[i + 2] + SC_DIAG_BIAS > center[1])
+              || (!right_found[4] && !right_found[5] && !right_found[6]
+                  && right[i] + SC_DIAG_BIAS > center[15]
+                  && right[i] + SC_DIAG_BIAS > center[17]
+                  && right[i - 1] + SC_DIAG_BIAS > center[17]));
+
+            if (left_hit) {
+                if (!right_found[4] && !right_found[5] && !right_found[6]
+                 && right[i] + SC_DIAG_BIAS > center[15]
+                 && right[i] + SC_DIAG_BIAS > center[17]
+                 && right[i - 1] + SC_DIAG_BIAS > center[17]
+                 && diag_left_found(left, left_found, width, 4)
+                 && diag_left_found(left, left_found, width, 5)
+                 && diag_left_found(left, left_found, width, 6))
+                    cnt_left = 9;
+                cnt_left++;
+            } else {
+                uint8 right_hit =
+                    ((!left_found[i] && diag_right_found(right, right_found, i)
+                      && !left_found[4] && !left_found[5] && !left_found[6]
+                      && i + 2 < height
+                      && left[i + 1] - SC_DIAG_BIAS < center[0]
+                      && left[i + 2] - SC_DIAG_BIAS < center[1])
+                  || (!left_found[4] && !left_found[5] && !left_found[6]
+                      && left[i] - SC_DIAG_BIAS < center[15]
+                      && left[i] - SC_DIAG_BIAS < center[17]
+                      && left[i - 1] - SC_DIAG_BIAS < center[17]));
+
+                if (right_hit) {
+                    if (!left_found[4] && !left_found[5] && !left_found[6]
+                     && left[i] - SC_DIAG_BIAS < center[15]
+                     && left[i] - SC_DIAG_BIAS < center[17]
+                     && left[i - 1] - SC_DIAG_BIAS < center[17]
+                     && diag_right_found(right, right_found, 4)
+                     && diag_right_found(right, right_found, 5)
+                     && diag_right_found(right, right_found, 6))
+                        cnt_right = 9;
+                    cnt_right++;
+                }
+            }
+        } else {
+            /* ── 远半场：命中一次即定型 ── */
+            if (!right_found[4] && !right_found[5] && !right_found[6]
+             && right[i] + SC_DIAG_BIAS > center[15]
+             && right[i] + SC_DIAG_BIAS > center[17]
+             && right[i - 1] + SC_DIAG_BIAS > center[17]
+             && diag_left_found(left, left_found, width, 4)
+             && diag_left_found(left, left_found, width, 5)
+             && diag_left_found(left, left_found, width, 6)) {
+                cnt_left = 9;
+                zone_out = 1;
+                break;
+            }
+            if (!left_found[4] && !left_found[5] && !left_found[6]
+             && left[i] - SC_DIAG_BIAS < center[15]
+             && left[i] - SC_DIAG_BIAS < center[17]
+             && left[i - 1] - SC_DIAG_BIAS < center[17]
+             && diag_right_found(right, right_found, 4)
+             && diag_right_found(right, right_found, 5)
+             && diag_right_found(right, right_found, 6)) {
+                cnt_right = 9;
+                zone_out = 1;
+                break;
+            }
+        }
+    }
+
+    if (zone) *zone = zone_out;
+    if (cnt_left > SC_DIAG_VOTE_THRESHOLD
+     && cnt_right < SC_DIAG_VOTE_THRESHOLD)
+        return SC_DIAG_LEFT;
+    if (cnt_right > SC_DIAG_VOTE_THRESHOLD
+     && cnt_left < SC_DIAG_VOTE_THRESHOLD)
+        return SC_DIAG_RIGHT;
+    return SC_DIAG_NONE;
+}
+
+/*
+ * DiagonalCrossFindUpperCorner —— 二次扫线找新上拐点（就地交换错位边界）
+ *
+ * 左斜入：右边界突变增大 >jump → 错位右线还给左边界；
+ * 右斜入：左边界突变减小 <-jump → 错位左线还给右边界。
+ * 返回第一个突变行（新上拐点）；未找到返回 -1。
+ */
+int16 DiagonalCrossFindUpperCorner(int16 *left, int16 *right, int16 *center,
+                                   uint8 *left_found, uint8 *right_found,
+                                   int16 height, int16 width, uint8 diag_type)
+{
+    int16 i;
+    int16 start_row = SC_DIAG_CORNER_START;
+    int16 scan_end = SC_DIAG_CORNER_END;
+    int16 jump = SC_DIAG_CORNER_JUMP;
+    int16 guai = -1;
+    int16 t = 0;
+    (void)width;
+
+    if (start_row > height) start_row = height;
+    if (scan_end > height) scan_end = height;
+
+    if (diag_type == SC_DIAG_LEFT) {
+        for (i = start_row; i < scan_end; i++) {
+            if ((right[i] - right[i - 1]) > jump
+             && (right[i] - right[i - 2]) > jump) {
+                left[i] = right[i];
+                right[i] = right[i - 1];
+                left_found[i] = 1;
+                right_found[i] = 1;
+                if (t == 0) guai = i;
+                t++;
+                center[i] = (int16)((left[i] + right[i]) / 2);
+            }
+        }
+    } else if (diag_type == SC_DIAG_RIGHT) {
+        for (i = start_row; i < scan_end; i++) {
+            if ((left[i] - left[i - 1]) < -jump
+             && (left[i] - left[i - 2]) < -jump) {
+                right[i] = left[i];
+                left[i] = left[i - 1];
+                left_found[i] = 1;
+                right_found[i] = 1;
+                if (t == 0) guai = i;
+                t++;
+                center[i] = (int16)((left[i] + right[i]) / 2);
+            }
+        }
+    }
+    return guai;
+}
+
+/*
+ * DiagonalCrossFindSharpCorner —— 边界尖点（局部极值，方向突变点）
+ *
+ * mode 0：局部极大（列号先升后降，右斜入的右下拐点）；
+ * mode 1：局部极小（列号先降后升，左斜入的左下拐点）。
+ * 允许平顶/平底（相等），但要求至少一侧严格变化（排除纯平段）。
+ */
+int16 DiagonalCrossFindSharpCorner(const int16 *edge, const uint8 *found,
+                                   int16 end_row, uint8 mode)
+{
+    int16 i;
+    int16 best = -1;
+
+    if (edge == 0 || found == 0) return -1;
+
+    for (i = 1; i < end_row - 1; i++) {
+        if (!(found[i - 1] && found[i] && found[i + 1])) continue;
+        if (mode == 0) {
+            if (edge[i - 1] <= edge[i] && edge[i] >= edge[i + 1]
+             && (edge[i - 1] < edge[i] || edge[i] > edge[i + 1]))
+                best = i;
+        } else {
+            if (edge[i - 1] >= edge[i] && edge[i] <= edge[i + 1]
+             && (edge[i - 1] > edge[i] || edge[i] < edge[i + 1]))
+                best = i;
+        }
+    }
+    return best;
+}
+
+/*
+ * DiagonalCrossValidate —— 斜入有效性（移植上位机 process 的有效性块）
+ *
+ * 1=未找到新上拐点  2=有效行不足  3=未找到下拐点  4=尖度不足  5=列差超限
+ */
+uint8 DiagonalCrossValidate(const int16 *left, const int16 *right,
+                            const int16 *center,
+                            const uint8 *left_found, const uint8 *right_found,
+                            const uint8 *raw_left_found, const uint8 *raw_right_found,
+                            int16 height, int16 width,
+                            uint8 diag_type, int16 upper_row,
+                            int16 *invalid_code)
+{
+    int16 i;
+    int16 win = SC_DIAG_VALID_ROWS_WIN;
+    int16 rows = SC_DIAG_SHARP_ROWS;
+    int16 count = 0;
+    int16 down;
+    const int16 *edge;
+    const uint8 *side_raw;
+    uint8 decreasing;
+    (void)center;
+    (void)width;
+
+    if (invalid_code) *invalid_code = 0;
+
+    if (upper_row <= 0) {
+        if (invalid_code) *invalid_code = 1;
+        return 1;
+    }
+
+    /* 有效行：右斜入看右边界、左斜入看左边界，底部 win 行原始 ok 计数 > min */
+    side_raw = (diag_type == SC_DIAG_RIGHT) ? raw_right_found : raw_left_found;
+    if (win > height) win = height;
+    for (i = 0; i < win; i++)
+        if (side_raw[i]) count++;
+    if (count <= SC_DIAG_VALID_ROWS_MIN) {
+        if (invalid_code) *invalid_code = 2;
+        return 2;
+    }
+
+    /* 下拐点（边界尖点） */
+    if (diag_type == SC_DIAG_RIGHT) {
+        edge = right;
+        decreasing = 1;
+    } else {
+        edge = left;
+        decreasing = 0;
+    }
+    down = DiagonalCrossFindSharpCorner(
+        edge, diag_type == SC_DIAG_RIGHT ? right_found : left_found,
+        upper_row, diag_type == SC_DIAG_RIGHT ? 0u : 1u);
+    if (down < 0) {
+        if (invalid_code) *invalid_code = 3;
+        return 3;
+    }
+
+    /* 尖度：尖点上下 rows 行单调（允许相等） */
+    if (down + rows < height && down - rows >= 0) {
+        int16 k;
+        uint8 above_ok = 1;
+        uint8 below_ok = 1;
+        for (k = 0; k < rows - 1; k++) {
+            int16 a1 = edge[down + 1 + k];
+            int16 a2 = edge[down + 2 + k];
+            int16 b1 = edge[down - 1 - k];
+            int16 b2 = edge[down - 2 - k];
+            if (decreasing) {
+                if (!(a1 >= a2)) above_ok = 0;
+                if (!(b1 >= b2)) below_ok = 0;
+            } else {
+                if (!(a1 <= a2)) above_ok = 0;
+                if (!(b1 <= b2)) below_ok = 0;
+            }
+        }
+        if (!(above_ok && below_ok)) {
+            if (invalid_code) *invalid_code = 4;
+            return 4;
+        }
+    } else {
+        if (invalid_code) *invalid_code = 4;
+        return 4;
+    }
+
+    /* 列差 ≤ 上限 */
+    {
+        int16 col_up = diag_type == SC_DIAG_RIGHT
+                     ? right[upper_row] : left[upper_row];
+        int16 col_down = diag_type == SC_DIAG_RIGHT
+                       ? right[down] : left[down];
+        int16 diff = col_up > col_down ? col_up - col_down : col_down - col_up;
+        if (diff > SC_DIAG_COL_DIFF_MAX) {
+            if (invalid_code) *invalid_code = 5;
+            return 5;
+        }
+    }
+
+    return 0;
+}
+
+/* 把斜入新拐点合并进拐点组：只补斜入侧，对侧不参与补线 */
+static void diag_merge_group(uint8 diag_type, int16 upper, int16 lower)
+{
+    uint8 i;
+    uint8 side_done = 0;
+
+    for (i = 0; i < g_cross_group_count; i++) {
+        sc_cross_group_t *g = &g_cross_groups[i];
+        if (diag_type == SC_DIAG_RIGHT) {
+            if (g->right_down >= 0 || g->right_up >= 0) {
+                g->right_down = lower;
+                g->right_up = upper;
+                g->right_down_found = 1;
+                g->right_up_found = 1;
+                g->left_down_found = 0;
+                g->left_up_found = 0;
+                side_done = 1;
+                break;
+            }
+        } else {
+            if (g->left_down >= 0 || g->left_up >= 0) {
+                g->left_down = lower;
+                g->left_up = upper;
+                g->left_down_found = 1;
+                g->left_up_found = 1;
+                g->right_down_found = 0;
+                g->right_up_found = 0;
+                side_done = 1;
+                break;
+            }
+        }
+    }
+
+    if (!side_done && g_cross_group_count < SC_CROSS_MAX_GROUPS) {
+        sc_cross_group_t *g = &g_cross_groups[g_cross_group_count];
+        g->left_down = -1;
+        g->left_up = -1;
+        g->right_down = -1;
+        g->right_up = -1;
+        g->left_down_found = 0;
+        g->left_up_found = 0;
+        g->right_down_found = 0;
+        g->right_up_found = 0;
+        if (diag_type == SC_DIAG_RIGHT) {
+            g->right_down = lower;
+            g->right_up = upper;
+            g->right_down_found = 1;
+            g->right_up_found = 1;
+        } else {
+            g->left_down = lower;
+            g->left_up = upper;
+            g->left_down_found = 1;
+            g->left_up_found = 1;
+        }
+        g_cross_group_count++;
+    }
+}
+
+/*
+ * DiagonalCrossRepair —— 斜入整帧处理（封装入口）
+ *
+ * 流程（与上位机 process 一致）：
+ *   1. 判型；无斜入 → 普通 FindCrossTurnPoint() 照常；
+ *   2. 斜入帧：保存原始边界/ok → 通用拐点检测（交换前）→
+ *      二次扫线交换找新上拐点 → 有效性检查；
+ *   3. 无效：恢复原始边界（回退普通十字），g_diag_state=3/4；
+ *      有效：合并斜入拐点组，g_diag_state=1/2。
+ */
+uint8 DiagonalCrossRepair(void)
+{
+    int16 H = MC_IMAGE_H;
+    int16 W = MC_IMAGE_W;
+    uint8 zone = 0;
+    uint8 type;
+    int16 upper;
+    int16 lower = -1;
+    int16 invalid_code = 0;
+
+    type = DiagonalCrossDetect(g_left_edge, g_right_edge, g_center_line,
+                               g_boundary_left, g_boundary_right,
+                               H, W, &zone);
+    g_diag_zone = zone;
+    g_diag_state = SC_DIAG_NONE;
+
+    if (type == SC_DIAG_NONE) {
+        FindCrossTurnPoint();
+        return 0;
+    }
+
+    /* 斜入帧：先保存原始数据，再跑通用拐点检测（交换前，保留原始拐点） */
+    diag_save_raw();
+    FindCrossTurnPoint();
+
+    upper = DiagonalCrossFindUpperCorner(
+        g_left_edge, g_right_edge, g_center_line,
+        g_boundary_left, g_boundary_right, H, W, type);
+
+    if (upper > 0) {
+        lower = DiagonalCrossFindSharpCorner(
+            type == SC_DIAG_RIGHT ? g_right_edge : g_left_edge,
+            type == SC_DIAG_RIGHT ? g_boundary_right : g_boundary_left,
+            upper, type == SC_DIAG_RIGHT ? 0u : 1u);
+    }
+
+    if (DiagonalCrossValidate(
+            g_left_edge, g_right_edge, g_center_line,
+            g_boundary_left, g_boundary_right,
+            g_diag_raw_left_found, g_diag_raw_right_found,
+            H, W, type, upper, &invalid_code) != 0) {
+        diag_restore_raw();
+        g_diag_state = (uint8)(type + 2);   /* 3=左无效 4=右无效 */
+        return 0;
+    }
+
+    diag_merge_group(type, upper, lower);
+    g_diag_state = type;                    /* 1=左有效 2=右有效 */
+    return 1;
 }

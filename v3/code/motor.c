@@ -81,20 +81,6 @@ void motor_set_speed(motor_num_enum motor, int16 speed)
     }
 }
 
-void motor_get_pwm_duty(motor_num_enum motor, uint16 *pwm1_duty, uint16 *pwm2_duty)
-{
-    if (motor == MOTOR_1)
-    {
-        if (pwm1_duty) *pwm1_duty = g_motor1_pwm1_duty;
-        if (pwm2_duty) *pwm2_duty = g_motor1_pwm2_duty;
-    }
-    else
-    {
-        if (pwm1_duty) *pwm1_duty = g_motor2_pwm1_duty;
-        if (pwm2_duty) *pwm2_duty = g_motor2_pwm2_duty;
-    }
-}
-
 void motor_stop_all(void)
 {
     motor_set_speed(MOTOR_1, 0);

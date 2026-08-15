@@ -15,20 +15,21 @@
 #include "flash.h"
 #include "sd_record.h"
 
+#include "zf_driver_soft_iic.h"
+#include "zf_device_config.h"
+
 #include <string.h>
 #include <stdio.h>
 
-#define DEMO_SD_MAGIC       0x53444445u
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x0002u      // v2: 新增 inner_min_speed；旧存档因版本不匹配不再加载，需重新保存
+#define SD_PROFILE_VERSION  0x0003u      // v3: 新增 brake 大减速速度+PD；旧存档因版本不匹配不再加载，需重新保存
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
 #define SD_PROFILE_OTHER_OFFSET  4u      // 其他版使用倒数第4扇区
 #define SD_PROFILE_MAX_OFFSET    5u      // 极致版使用倒数第5扇区
 #define SD_PROFILE_UART_BAUD     460800u // 参数串口发送波特率（与回放一致），上位机按此接收
-#define UART_RX_TEST_BAUD        460800u // 仅 UART RX Test 使用，不影响 SD 回放/参数发送
-#define MOTOR_TEST_SPEED    1500
+#define MOTOR_TEST_SPEED    3000
 #define STRINGIFY_VALUE_(x) #x
 #define STRINGIFY_VALUE(x)  STRINGIFY_VALUE_(x)
 
@@ -47,6 +48,7 @@ typedef struct
     int16 straight_cruise;
     int16 curve_cruise;
     int16 short_cruise;
+    int16 brake_cruise;      // 大减速巡航速度（长直道后进减速区使用）
     int16 aim_row;
     int16 steer_deadzone;
     int16 auto_run_timeout;
@@ -69,6 +71,10 @@ typedef struct
     float curve_kd;
     float curve_alpha;
     float curve_max_out;
+    float brake_kp;
+    float brake_kd;
+    float brake_alpha;
+    float brake_max_out;
 } SDProfilePayload;
 
 _Static_assert(SD_PROFILE_HEADER_SIZE + sizeof(SDProfilePayload) <= SD_BLOCK_SIZE,
@@ -81,8 +87,8 @@ struct page drive_tune_page = {0};
 struct page straight_tune_page = {0};
 struct page short_tune_page = {0};
 struct page curve_tune_page = {0};
+struct page brake_tune_page = {0};
 struct page data_page    = {0};
-struct page test_page    = {0};
 struct page auto_run_page = {0};
 struct page sd_card_page = {0};
 struct page sd_stable_page = {0};
@@ -92,10 +98,8 @@ struct page sd_max_page = {0};
 struct page record_run_page = {0};
 
 // ======================== SD 卡保存变量 ========================
-int16 demo = 0;
 int16 g_auto_run_switch = 0;
 int16 g_record_run_switch = 0;
-uint8 demo_sd_ready = 0;
 static uint8 demo_sd_buf[SD_BLOCK_SIZE];
 
 // ======================== SD 卡参数版本 ========================
@@ -124,17 +128,18 @@ static uint8 sd_profile_float_valid(float value, float min_value, float max_valu
 static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
 {
     if(p == NULL) return 0;
-    if(p->straight_cruise < 0 || p->straight_cruise > 10000) return 0;
-    if(p->curve_cruise < 0 || p->curve_cruise > 10000) return 0;
-    if(p->short_cruise < 0 || p->short_cruise > 10000) return 0;
+    if(p->straight_cruise < -3000 || p->straight_cruise > 10000) return 0;
+    if(p->curve_cruise < -3000 || p->curve_cruise > 10000) return 0;
+    if(p->short_cruise < -3000 || p->short_cruise > 10000) return 0;
+    if(p->brake_cruise < -3000 || p->brake_cruise > 10000) return 0;
     if(p->aim_row < 1 || p->aim_row > MC_IMAGE_H) return 0;
     if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
     if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
     if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
     if(p->inner_min_speed < -5000 || p->inner_min_speed > 7000) return 0;
     if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
-    if(!sd_profile_float_valid(p->short_threshold, 0.0f, 5.0f)) return 0;
-    if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 5.0f)) return 0;
+    if(!sd_profile_float_valid(p->short_threshold, 0.0f, 69.0f)) return 0;
+    if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 69.0f)) return 0;
 
     if(!sd_profile_float_valid(p->straight_kp, 0.0f, 500.0f)
        || !sd_profile_float_valid(p->straight_kd, 0.0f, 500.0f)
@@ -148,6 +153,10 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
        || !sd_profile_float_valid(p->curve_kd, 0.0f, 500.0f)
        || !sd_profile_float_valid(p->curve_alpha, 0.0f, 1.0f)
        || !sd_profile_float_valid(p->curve_max_out, 0.0f, 10000.0f)) return 0;
+    if(!sd_profile_float_valid(p->brake_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->brake_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->brake_alpha, 0.0f, 1.0f)
+       || !sd_profile_float_valid(p->brake_max_out, 0.0f, 10000.0f)) return 0;
     return 1;
 }
 
@@ -157,6 +166,7 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->straight_cruise = g_mc_straight_cruise_speed;
     p->curve_cruise = g_mc_curve_cruise_speed;
     p->short_cruise = g_mc_short_cruise_speed;
+    p->brake_cruise = g_mc_brake_cruise_speed;
     p->aim_row = g_mc_aim_row;
     p->steer_deadzone = g_mc_steer_deadzone;
     p->auto_run_timeout = g_mc_auto_run_timeout;
@@ -164,8 +174,8 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->inner_min_speed = g_mc_inner_min_speed;
     p->track_threshold = g_mc_track_threshold;
     p->dev_lpf_alpha = g_mc_dev_lpf_alpha;
-    p->short_threshold = g_mc_short_threshold;
-    p->curve_threshold = g_mc_curve_threshold;
+    p->short_threshold = (float)g_mc_short_row_threshold;
+    p->curve_threshold = (float)g_mc_curve_row_threshold;
     p->straight_kp = g_straight_pd.fKp;
     p->straight_kd = g_straight_pd.fKd;
     p->straight_alpha = g_straight_pd.alpha;
@@ -178,6 +188,10 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->curve_kd = g_curve_pd.fKd;
     p->curve_alpha = g_curve_pd.alpha;
     p->curve_max_out = g_curve_pd.fMax_Out;
+    p->brake_kp = g_brake_pd.fKp;
+    p->brake_kd = g_brake_pd.fKd;
+    p->brake_alpha = g_brake_pd.alpha;
+    p->brake_max_out = g_brake_pd.fMax_Out;
 }
 
 static void sd_profile_apply(const SDProfilePayload *p)
@@ -186,6 +200,7 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_straight_cruise_speed = p->straight_cruise;
     g_mc_curve_cruise_speed = p->curve_cruise;
     g_mc_short_cruise_speed = p->short_cruise;
+    g_mc_brake_cruise_speed = p->brake_cruise;
     g_mc_aim_row = p->aim_row;
     g_mc_steer_deadzone = p->steer_deadzone;
     g_mc_auto_run_timeout = p->auto_run_timeout;
@@ -193,8 +208,8 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_inner_min_speed = p->inner_min_speed;
     g_mc_track_threshold = p->track_threshold;
     g_mc_dev_lpf_alpha = p->dev_lpf_alpha;
-    g_mc_short_threshold = p->short_threshold;
-    g_mc_curve_threshold = p->curve_threshold;
+    g_mc_short_row_threshold = (int16)p->short_threshold;
+    g_mc_curve_row_threshold = (int16)p->curve_threshold;
     g_straight_pd.fKp = p->straight_kp;
     g_straight_pd.fKd = p->straight_kd;
     g_straight_pd.alpha = p->straight_alpha;
@@ -207,6 +222,10 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_curve_pd.fKd = p->curve_kd;
     g_curve_pd.alpha = p->curve_alpha;
     g_curve_pd.fMax_Out = p->curve_max_out;
+    g_brake_pd.fKp = p->brake_kp;
+    g_brake_pd.fKd = p->brake_kd;
+    g_brake_pd.alpha = p->brake_alpha;
+    g_brake_pd.fMax_Out = p->brake_max_out;
     MotionControl_ApplyParams();                                                // 同步算法内部值和OLED变量
 }
 
@@ -419,6 +438,7 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
         uart_printf(UART_3, "straight_cruise=%d\r\n", loaded.straight_cruise);
         uart_printf(UART_3, "curve_cruise=%d\r\n", loaded.curve_cruise);
         uart_printf(UART_3, "short_cruise=%d\r\n", loaded.short_cruise);
+        uart_printf(UART_3, "brake_cruise=%d\r\n", loaded.brake_cruise);
         uart_printf(UART_3, "aim_row=%d\r\n", loaded.aim_row);
         uart_printf(UART_3, "steer_deadzone=%d\r\n", loaded.steer_deadzone);
         uart_printf(UART_3, "auto_run_timeout=%d\r\n", loaded.auto_run_timeout);
@@ -428,10 +448,8 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
 
         fmt_float2(tmp, loaded.dev_lpf_alpha);
         uart_printf(UART_3, "dev_lpf_alpha=%s\r\n", tmp);
-        fmt_float2(tmp, loaded.short_threshold);
-        uart_printf(UART_3, "short_threshold=%s\r\n", tmp);
-        fmt_float2(tmp, loaded.curve_threshold);
-        uart_printf(UART_3, "curve_threshold=%s\r\n", tmp);
+        uart_printf(UART_3, "curve_row_threshold=%d\r\n", (int16)loaded.curve_threshold);
+        uart_printf(UART_3, "short_row_threshold=%d\r\n", (int16)loaded.short_threshold);
         fmt_float2(tmp, loaded.straight_kp);
         uart_printf(UART_3, "straight_kp=%s\r\n", tmp);
         fmt_float2(tmp, loaded.straight_kd);
@@ -456,6 +474,14 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
         uart_printf(UART_3, "curve_alpha=%s\r\n", tmp);
         fmt_float2(tmp, loaded.curve_max_out);
         uart_printf(UART_3, "curve_max_out=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.brake_kp);
+        uart_printf(UART_3, "brake_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.brake_kd);
+        uart_printf(UART_3, "brake_kd=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.brake_alpha);
+        uart_printf(UART_3, "brake_alpha=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.brake_max_out);
+        uart_printf(UART_3, "brake_max_out=%s\r\n", tmp);
         uart_printf(UART_3, "===END===\r\n");
         ok = 1;
     }
@@ -495,7 +521,7 @@ int16 disp_dev  = 0;
 float disp_gyro = 0.0f;
 float disp_pd_output = 0.0f;
 float disp_gyro_output = 0.0f;
-float disp_slope = 0.0f;
+float disp_lock_row = -1.0f;
 char disp_road[8] = "STR";
 int16 disp_motor_left = 0;
 int16 disp_motor_right = 0;
@@ -512,15 +538,19 @@ void data_page_update(void)
     disp_dev = status.deviation;
     disp_pd_output = status.pd_output;
     disp_gyro_output = status.gyro_output;
-    disp_slope = status.slope;
+    disp_lock_row = status.lock_row;
     if (status.cross_active)
         strcpy(disp_road, "CROSS ");
     else if (status.road_type == MC_ROAD_CURVE)
         strcpy(disp_road, "CURVE ");
-    else if (status.road_type == MC_ROAD_SHORT_STRAIGHT)
-        strcpy(disp_road, "SHORT ");
+    else if (status.road_type == MC_ROAD_BIG_BRAKE)
+        strcpy(disp_road, "BBRK  ");
+    else if (status.road_type == MC_ROAD_SMALL_BRAKE)
+        strcpy(disp_road, "SBRK  ");
+    else if (status.road_type == MC_ROAD_LONG_STRAIGHT)
+        strcpy(disp_road, "LONG  ");
     else
-        strcpy(disp_road, "STR   ");
+        strcpy(disp_road, "SHORT ");
     // 直接显示控制器最终下发值：正数=正转，负数=反转，0=停止。
     disp_motor_left = status.motor_left;
     disp_motor_right = status.motor_right;
@@ -633,60 +663,6 @@ void mc_param_save_callback(void)
     mc_param_save_to_flash();
 }
 
-// 将 demo 保存到 SD 卡最后一个扇区，掉电不丢失
-void demo_save_to_sd(void)
-{
-    uint32 sector;
-
-    if(!demo_sd_ready)
-    {
-        return;
-    }
-
-    sector = sd_get_block_count() - 1;
-
-    demo_sd_buf[0] = (uint8)(DEMO_SD_MAGIC >> 24);
-    demo_sd_buf[1] = (uint8)(DEMO_SD_MAGIC >> 16);
-    demo_sd_buf[2] = (uint8)(DEMO_SD_MAGIC >> 8);
-    demo_sd_buf[3] = (uint8)(DEMO_SD_MAGIC);
-    demo_sd_buf[4] = (uint8)((uint16)demo >> 8);
-    demo_sd_buf[5] = (uint8)((uint16)demo);
-
-    IWDG_ReloadCounter();
-    sd_write_sector(demo_sd_buf, sector, 1);
-    IWDG_ReloadCounter();
-}
-
-// 上电从 SD 卡最后一个扇区加载 demo，失败则默认 0
-void demo_load_from_sd(void)
-{
-    uint32 magic;
-    uint32 sector = sd_get_block_count() - 1;
-
-    demo_sd_ready = 1;
-
-    if(sd_read_sector(demo_sd_buf, sector, 1) != 0)
-    {
-        demo = 0;
-        return;
-    }
-
-    magic = ((uint32)demo_sd_buf[0] << 24)
-          | ((uint32)demo_sd_buf[1] << 16)
-          | ((uint32)demo_sd_buf[2] << 8)
-          | ((uint32)demo_sd_buf[3]);
-
-    if(magic == DEMO_SD_MAGIC)
-    {
-        demo = (int16)(((uint16)demo_sd_buf[4] << 8) | demo_sd_buf[5]);
-    }
-    else
-    {
-        demo = 0;
-        demo_save_to_sd();
-    }
-}
-
 // ======================== Auto Run 发车前摄像头预览 ========================
 
 /*
@@ -745,81 +721,235 @@ static void auto_run_camera_preview(void)
     MenuRender(1);
 }
 
-/* UART3 B11 接收测试：460800，用于确认电脑 TX -> MCU RX 的回传链路是否正常。 */
-static void uart_rx_test_page(void)
+/* ======================== 摄像头初始化诊断页面 ======================== */
+/* 进入页面时重新执行分步硬件检测：SCCB(IIC) 配置口 → UART5 配置口 → DVP 数据口。
+ * 用于定位摄像头初始化失败时的硬件故障点（供电 / 配置线 / 数据线）。 */
+
+extern void mt9v03x_dvp_handler(void);            /* dvp.c 中定义，头文件未声明 */
+
+static volatile uint8  cam_diag_uart_rx[16];       /* UART5 配置口应答缓存 */
+static volatile uint16 cam_diag_uart_rx_cnt = 0;
+
+/* UART5 接收回调：由 set_camera_type 注册，isr.c 的 UART5 中断会调用它 */
+static void cam_diag_uart_callback(void)
 {
     uint8 data;
-    char line[20];
+    if(uart_query_byte(MT9V03X_COF_UART, &data))
+    {
+        if(cam_diag_uart_rx_cnt < 16u)
+        {
+            cam_diag_uart_rx[cam_diag_uart_rx_cnt++] = data;
+        }
+    }
+}
+
+/* 分步 1：SCCB(IIC) 配置口检测（SCL=D2, SDA=C12），返回 1=检测到摄像头 */
+static uint8 cam_diag_sccb_check(void)
+{
+    uint8 ok = 0;
+    soft_iic_info_struct iic;
+
+    soft_iic_init(&iic, 0, MT9V03X_COF_IIC_DELAY,
+                  MT9V03X_COF_IIC_SCL, MT9V03X_COF_IIC_SDA);
+    IWDG_ReloadCounter();
+    ok = (mt9v03x_sccb_check_id(&iic) == 0);
+    IWDG_ReloadCounter();
+    return ok;
+}
+
+/* 分步 2：UART5 配置口检测（9600），模仿库 mt9v03x_uart_check_id 的应答判定：
+ * 发 0xFF + A5/EF/00/00 后等 3 字节应答，应答第 3 字节为 0x01 或 0x02 视为成功。 */
+static uint8 cam_diag_uart_check(void)
+{
+    uint8  cmd[4];
+    uint8  ok = 0;
+    uint16 timeout = 0;
+
+    cam_diag_uart_rx_cnt = 0;
+
+    uart_rx_interrupt(MT9V03X_COF_UART, 0);
+    uart_init(MT9V03X_COF_UART, MT9V03X_COF_BAUR,
+              MT9V03X_COF_UART_RX, MT9V03X_COF_UART_TX);
+    set_camera_type(CAMERA_GRAYSCALE, cam_diag_uart_callback, mt9v03x_dvp_handler);
+    uart_rx_interrupt(MT9V03X_COF_UART, 1);
+    IWDG_ReloadCounter();
+
+    uart_write_byte(MT9V03X_COF_UART, 0xFF);
+    cmd[0] = 0xA5;
+    cmd[1] = MT9V03X_COLOR_GET_WHO_AM_I;
+    cmd[2] = 0;
+    cmd[3] = 0;
+    uart_write_buffer(MT9V03X_COF_UART, cmd, 4);
+
+    while(timeout++ < 300u)      /* 最多等 300ms，期间喂狗 */
+    {
+        if(cam_diag_uart_rx_cnt >= 3u)
+        {
+            ok = (cam_diag_uart_rx[2] == 0x01 || cam_diag_uart_rx[2] == 0x02);
+            break;
+        }
+        system_delay_ms(1);
+        IWDG_ReloadCounter();
+    }
+    IWDG_ReloadCounter();
+
+    uart_rx_interrupt(MT9V03X_COF_UART, 0);
+    return ok;
+}
+
+/* 分步 3：DVP 数据口检测——配置口已通时初始化 DVP，500ms 内等一帧图像中断 */
+static uint8 cam_diag_dvp_check(void)
+{
+    uint8  ok = 0;
+    uint16 wait = 0;
+
+    dvp_gpio_init(MT9V03X_D0_PIN, MT9V03X_D1_PIN, MT9V03X_D2_PIN, MT9V03X_D3_PIN,
+                  MT9V03X_D4_PIN, MT9V03X_D5_PIN, MT9V03X_D6_PIN, MT9V03X_D7_PIN,
+                  MT9V03X_PCLK_PIN, MT9V03X_VSY_PIN, MT9V03X_HERF_PIN);
+    dvp_camera_init((uint32 *)&mt9v03x_image[0], (uint32 *)&mt9v03x_image[0],
+                    MT9V03X_W * MT9V03X_H, MT9V03X_H);
+
+    mt9v03x_finish_flag = 0;
+    while(wait++ < 500u)         /* 最多等 500ms，期间喂狗 */
+    {
+        if(mt9v03x_finish_flag)
+        {
+            ok = 1;
+            break;
+        }
+        system_delay_ms(1);
+        IWDG_ReloadCounter();
+    }
+    IWDG_ReloadCounter();
+    return ok;
+}
+
+/* 摄像头初始化诊断页面：进入时重新分步检测，显示每步结果与排查建议 */
+static void camera_diag_page(void)
+{
+    uint8 sccb_ok = 0;
+    uint8 uart_ok = 0;
+    uint8 dvp_ok  = 0;
+    uint8 cfg_ok  = 0;
 
     MotionControl_SetMode(MC_MODE_IDLE);
-    uart_rx_interrupt(UART_3, 0);
-    uart_init(UART_3, UART_RX_TEST_BAUD,
-              UART3_MAP0_TX_B10, UART3_MAP0_RX_B11);
 
     oled_clear();
-    oled_show_string(0, 0, "RX Test 460800");
-    oled_show_string(0, 2, "Send digit 0-9");
-    oled_show_string(0, 6, "K6: Exit");
+    oled_show_string(0, 0, "CAM DIAG");
+    oled_show_string(0, 7, "K6: Exit");
+    IWDG_ReloadCounter();
+
+    /* Step1: SCCB(IIC) 配置口 */
+    sccb_ok = cam_diag_sccb_check();
+    oled_show_string(0, 1, sccb_ok ? "1 SCCB(IIC): OK " : "1 SCCB(IIC): FAIL");
+    IWDG_ReloadCounter();
+
+    /* Step2: UART5 配置口（SCCB 失败才测） */
+    if(!sccb_ok)
+    {
+        uart_ok = cam_diag_uart_check();
+        oled_show_string(0, 2, uart_ok ? "2 UART(9600): OK " : "2 UART(9600): FAIL");
+    }
+    else
+    {
+        oled_show_string(0, 2, "2 UART(9600): SKIP");
+    }
+    IWDG_ReloadCounter();
+
+    /* Step3: DVP 数据口（配置口任一成功才测） */
+    cfg_ok = (sccb_ok || uart_ok);
+    if(cfg_ok)
+    {
+        dvp_ok = cam_diag_dvp_check();
+        oled_show_string(0, 3, dvp_ok ? "3 DVP DATA: OK  " : "3 DVP DATA: NO FRAME");
+    }
+    else
+    {
+        oled_show_string(0, 3, "3 DVP DATA: SKIP ");
+    }
+    IWDG_ReloadCounter();
+
+    /* 排查建议 */
+    if(cfg_ok && dvp_ok)
+    {
+        oled_show_string(0, 4, "CAM OK");
+    }
+    else if(!cfg_ok)
+    {
+        oled_show_string(0, 4, "CFG NO RESP:");
+        oled_show_string(0, 5, "D2/C12 line, 5V/GND");
+        oled_show_string(0, 6, "or module damaged");
+    }
+    else
+    {
+        oled_show_string(0, 4, "CFG OK NO IMG:");
+        oled_show_string(0, 5, "D0-D7, PCLK, VSYNC");
+        oled_show_string(0, 6, "HSYNC wire check");
+    }
 
     while(1)
     {
         if(key_scan() == 6)
             break;
-
-        if(uart_query_byte(UART_3, &data))
-        {
-            /* 串口助手通常发 ASCII '0'~'9'；也兼容直接发 0~9 原始字节。 */
-            if((data >= (uint8)'0' && data <= (uint8)'9') || data <= 9u)
-            {
-                uint8 digit = (data >= (uint8)'0') ? (uint8)(data - (uint8)'0') : data;
-                snprintf(line, sizeof(line), "RX: %u", (unsigned int)digit);
-                oled_show_string(0, 4, "                ");
-                oled_show_string(0, 4, line);
-            }
-            else
-            {
-                snprintf(line, sizeof(line), "ERROR: %02X", (unsigned int)data);
-                oled_show_string(0, 4, "                ");
-                oled_show_string(0, 4, line);
-            }
-        }
-
         IWDG_ReloadCounter();
     }
 
+    /* 退出：关闭摄像头配置口中断并恢复无摄像头状态 */
+    uart_rx_interrupt(MT9V03X_COF_UART, 0);
+    set_camera_type(NO_CAMERE, NULL, NULL);
     debug_init();
     MenuRender(1);
 }
 
 void motor_test_page(void)
 {
+    // 菜单选择模式：K1/K2 上下移动光标选中项，K5 确定执行，K6 退出。
+    // 不再用按键一一对应电机动作，避免接错线/记错键。
+    static const char * const opts[] = {
+        "LEFT FWD",     // 0 左电机正转
+        "LEFT REV",     // 1 左电机反转
+        "RIGHT FWD",    // 2 右电机正转
+        "RIGHT REV",    // 3 右电机反转
+        "BOTH FWD",     // 4 左右同时正转
+        "BOTH REV",     // 5 左右同时反转
+        "ALL STOP"      // 6 全部停止
+    };
+    static const int16 act[7][2] = {
+        {  MOTOR_TEST_SPEED,  0                 },  // 左电机正转
+        { -MOTOR_TEST_SPEED,  0                 },  // 左电机反转
+        {  0,                 MOTOR_TEST_SPEED  },  // 右电机正转
+        {  0,                -MOTOR_TEST_SPEED  },  // 右电机反转
+        {  MOTOR_TEST_SPEED,  MOTOR_TEST_SPEED  },  // 左右同时正转
+        { -MOTOR_TEST_SPEED, -MOTOR_TEST_SPEED  },  // 左右同时反转
+        {  0,                 0                 }   // 全部停止
+    };
+    uint8 sel = 0;                      // 当前选中项 0~6
+    char buf[17];
+
     // 进入后暂停巡线和转向环；每次只测一个电机，方向与接线更容易确认。
     MotionControl_SetMode(MC_MODE_MOTOR_TEST);
     oled_clear();
     oled_show_string(0, 0, "Motor Test " STRINGIFY_VALUE(MOTOR_TEST_SPEED));
-    oled_show_string(0, 3, "ALL STOP");
 
     while(1)
     {
         char key = key_scan();
-        if(key == 1) {
-            MotionControl_SetMotorTest(MOTOR_TEST_SPEED, 0);  // 左电机正转：D1
-            oled_show_string(0, 3, "LEFT FWD  " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
-        } else if(key == 2) {
-            MotionControl_SetMotorTest(-MOTOR_TEST_SPEED, 0); // 左电机反转：D3
-            oled_show_string(0, 3, "LEFT REV  " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
-        } else if(key == 3) {
-            MotionControl_SetMotorTest(0, MOTOR_TEST_SPEED);  // 右电机正转：D7
-            oled_show_string(0, 3, "RIGHT FWD " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
-        } else if(key == 4) {
-            MotionControl_SetMotorTest(0, -MOTOR_TEST_SPEED); // 右电机反转：D5
-            oled_show_string(0, 3, "RIGHT REV " STRINGIFY_VALUE(MOTOR_TEST_SPEED) "%");
+        if(key == 1 && sel > 0) {
+            sel--;                                  // K1 上移
+        } else if(key == 2 && sel < 6) {
+            sel++;                                  // K2 下移
         } else if(key == 5) {
-            MotionControl_SetMotorTest(0, 0);
-            oled_show_string(0, 3, "ALL STOP       ");
+            MotionControl_SetMotorTest(act[sel][0], act[sel][1]);
         } else if(key == 6)
         {
             break;
+        }
+
+        // 重绘选项列表：光标 ">" 指向当前选中项
+        for(uint8 i = 0; i < 7; i++)
+        {
+            snprintf(buf, sizeof(buf), "%c %-10s", (i == sel) ? '>' : ' ', opts[i]);
+            oled_show_string(0, 1 + i, buf);
         }
         IWDG_ReloadCounter();
     }
@@ -878,11 +1008,10 @@ void menu_demo_init(void)
     add_subpage(&main_page, " Speed Tune",    &speed_page);
     add_subpage(&main_page, " Drive Tune",    &drive_tune_page);
     add_subpage(&main_page, " Data",         &data_page);
-    //add_subpage(&main_page, " test",         &test_page);   // 暂不使用
     add_func(&main_page,  " Motor Test",     motor_test_page);
     add_func(&main_page,  " Track Test",     track_test_page);
     add_func(&main_page,  " Auto Run",       auto_run_camera_preview);
-    add_func(&main_page,  " UART RX Test",   uart_rx_test_page);
+    add_func(&main_page,  " CAM Diag",      camera_diag_page);
     add_subpage(&main_page, " SD Card",      &sd_card_page);
 
     // ---- SD参数版本：稳定/快速/极致各自可读取或覆盖保存 ----
@@ -920,16 +1049,13 @@ void menu_demo_init(void)
                            0.05f, 1, 2, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
-    // ---- 驱动调参总页（共8项，正好占满8行） ----
+    // ---- 驱动调参总页（共9项，可滚动；子页顺序与 config.c 一致：直道→大减速→小减速→弯道） ----
     add_subpage(&drive_tune_page, " Straight", &straight_tune_page);
+    add_subpage(&drive_tune_page, " Brake", &brake_tune_page);
     add_subpage(&drive_tune_page, " Short", &short_tune_page);
     add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
-    add_value_float_format(&drive_tune_page, "ShortTH",
-                           &g_mc_short_threshold,
-                           0.05f, 1, 2, motion_params_changed);
-    add_value_float_format(&drive_tune_page, "CurveTH",
-                           &g_mc_curve_threshold,
-                           0.05f, 1, 2, motion_params_changed);
+    add_value(&drive_tune_page, "CurveRow", &g_mc_curve_row_threshold, 1, motion_params_changed);
+    add_value(&drive_tune_page, "ShortRow", &g_mc_short_row_threshold, 1, motion_params_changed);
     add_value(&drive_tune_page, "GyroKd",
               &g_mc_gyro_kd, 1, motion_params_changed);
     add_value(&drive_tune_page, "InnerMin",
@@ -984,6 +1110,22 @@ void menu_demo_init(void)
                            &g_curve_pd.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
 
+    // ---- 大减速参数页：Cruise + 完整PD（共5项） ----
+    add_value(&brake_tune_page, "Cruise",
+              &g_mc_brake_cruise_speed, 100, motion_params_changed);
+    add_value_float_format(&brake_tune_page, "Kp",
+                           &g_brake_pd.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&brake_tune_page, "Kd",
+                           &g_brake_pd.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&brake_tune_page, "Alpha",
+                           &g_brake_pd.alpha,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value_float_format(&brake_tune_page, "MaxOut",
+                           &g_brake_pd.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
+
     // ---- 自动巡线页 ----
     add_switc(&auto_run_page, "Run",  &g_auto_run_switch, auto_run_operate);
 
@@ -996,22 +1138,11 @@ void menu_demo_init(void)
                            &disp_pd_output, 0.1f, 5, 1, NULL);
     add_value_float_format(&data_page, "GyroOut",
                            &disp_gyro_output, 0.1f, 5, 1, NULL);
-    add_value_float_format(&data_page, "Slope",
-                           &disp_slope, 0.1f, 3, 2, NULL);
+    add_value_float_format(&data_page, "LockRow",
+                           &disp_lock_row, 0.1f, 3, 1, NULL);
     add_text(&data_page, "Road", disp_road);
     add_value(&data_page, "Left Motor", &disp_motor_left, 1, NULL);
     add_value(&data_page, "Right Motor", &disp_motor_right, 1, NULL);
-
-    // ---- test 页：demo 修改后立即保存到 SD 卡 ----
-    add_title(&test_page, "test", 4);
-    if(demo_sd_ready)
-    {
-        add_value(&test_page, "demo", &demo, 1, demo_save_to_sd);
-    }
-    else
-    {
-        add_title(&test_page, "SD Card FAIL", 12);
-    }
 
     // ---- 初始化菜单引擎 ----
     MenuInit(&main_page);

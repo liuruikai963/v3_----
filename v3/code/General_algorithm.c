@@ -16,6 +16,10 @@
 
 #include "General_algorithm.h"
 
+/*
+ * 2026-08-08 已停用：图像处理流水线不再调用本滤波（帧率考虑，Otsu+搜线对噪声不敏感）。
+ * 保留函数，以后需要时直接复用即可。
+ */
 /**
  * @brief  3×3 均值滤波
  * @param  source 原始灰度图指针，按“行优先”连续存放
@@ -204,9 +208,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
     }
 
     // 左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
+    // 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
     left_max_col = mid;
     *left_max_count = 0;
-    for (col = (int16)width - 1; col >= 0; col--)
+    for (col = (int16)width - 32; col >= 31; col--)
     {
         if (col_white_count[col] > *left_max_count)
         {
@@ -216,9 +221,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
     }
 
     // 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
+    // 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
     right_max_col = mid;
     *right_max_count = 0;
-    for (col = 0; col < (int16)width; col++)
+    for (col = 31; col < (int16)width - 31; col++)
     {
         if (col_white_count[col] > *right_max_count)
         {
@@ -316,48 +322,6 @@ void LongestWhiteColumnSearch(const uint8 *image,
 
     // 保留与原算法一致的有效行统计过程，当前调用者暂不使用该结果。
     (void)valid_count;
-}
-
-/**
- * @brief  最小二乘法拟合中线斜率
- * @param  center_line 连续中线数组，center_line[0] 对应 row0
- * @param  point_count 从 row0 开始参与拟合的点数
- * @param  slope       输出：center = slope * row + intercept 中的 slope
- * @retval 1=拟合成功，0=输入无效或分母为0
- *
- * @note
- * row 是图像纵向坐标，center_line[row] 是中线横坐标。
- * 因此 slope 表示中线横坐标随行号变化的速度，不是实际物理角度。
- */
-uint8 LeastSquaresFit(const int16 *center_line,
-                      uint8 point_count,
-                      float *slope)
-{
-    float sum_row = 0.0f;
-    float sum_center = 0.0f;
-    float sum_row2 = 0.0f;
-    float sum_row_center = 0.0f;
-    float denominator;
-    uint8 row;
-
-    if (center_line == 0 || slope == 0 || point_count < 2U) return 0;
-
-    for (row = 0; row < point_count; row++)
-    {
-        float x = (float)row;
-        float y = (float)center_line[row];
-        sum_row += x;
-        sum_center += y;
-        sum_row2 += x * x;
-        sum_row_center += x * y;
-    }
-
-    denominator = (float)point_count * sum_row2 - sum_row * sum_row;
-    if (denominator > -0.000001f && denominator < 0.000001f) return 0;
-
-    *slope = ((float)point_count * sum_row_center
-            - sum_row * sum_center) / denominator;
-    return 1;
 }
 
 static float general_limit_float(float value, float limit)

@@ -28,16 +28,17 @@
 #include "zf_common_headfile.h"
 #include "zf_driver_spi.h"
 #include "zf_driver_gpio.h"
+#include "board_config.h"
 
 //=================================================== SD 卡 SPI 配置 ==================================================
-// 保留本车原有接线：SD 使用硬件 SPI2，CS 仍为 PB12，不采用学长代码中的 D9。
-#define SD_SPI                         (SPI_2)
+// 引脚与 SPI 号统一由 board_config.h 管理（两套硬件方案切换）。
 #define SD_SPI_INIT_SPEED              (400 * 1000)                             // 初始化阶段不超过 400kHz
-#define SD_SPI_DATA_SPEED              (10 * 1000 * 1000)                       // 学长稳定版本的高速时钟 10MHz
-#define SD_SPI_SCK_PIN                 (SPI2_MAP0_SCK_B13)
-#define SD_SPI_MOSI_PIN                (SPI2_MAP0_MOSI_B15)
-#define SD_SPI_MISO_PIN                (SPI2_MAP0_MISO_B14)
-#define SD_SPI_CS_PIN                  (B12)
+#define SD_SPI_DATA_SPEED              (10 * 1000 * 1000)                       // 稳定版本的高速时钟 10MHz
+#define SD_SPI                         (BOARD_SD_SPI)
+#define SD_SPI_SCK_PIN                 (BOARD_SD_SCK_PIN)
+#define SD_SPI_MOSI_PIN                (BOARD_SD_MOSI_PIN)
+#define SD_SPI_MISO_PIN                (BOARD_SD_MISO_PIN)
+#define SD_SPI_CS_PIN                  (BOARD_SD_CS_PIN)
 
 // 学长库命名兼容：新移植代码和原有代码可使用同一组引脚配置。
 #define SD_SPI_NUM                     SD_SPI
@@ -121,23 +122,16 @@ typedef struct
 
 extern uint8 SD_Type;                                                           // 当前卡类型，取值为 SD_TYPE_xxx
 
-//=================================================== 本地原有公开接口 ================================================
+//=================================================== 公开接口 ================================================
 uint8   sd_init                 (void);
 uint32  sd_get_block_count      (void);
 void    sd_boot_test            (void);
 uint8   sd_read_sector          (uint8 *buf, uint32 sector, uint32 count);
 uint8   sd_write_sector         (const uint8 *buf, uint32 sector, uint32 count);
-uint8   SD_read_sector_data     (uint8 *buf, uint32 sector, uint32 count);
-uint8   SD_write_sector_data    (uint8 *buf, uint32 sector, uint32 count);
-uint8   sd_WriteDisk            (const uint8 *buf, uint32 sector, uint32 count);
 uint8   sd_spi_rw               (uint8 data);
-
-//=================================================== 学长库新增兼容接口 ==============================================
 void    SdSpiSpeedLow           (void);
-uint8   sd_spiReadWrite         (uint8 data);
 uint8   SdGetCID                (uint8 *cid_data);
 uint8   SdGetCSD                (uint8 *csd_data);
 uint32  sd_GetSectorCount       (void);
-SDHCRES sd_ReadDisk             (uint8 *buf, uint32 sector, uint8 count);
 
 #endif /* CODE_SD_H_ */

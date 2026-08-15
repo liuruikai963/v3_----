@@ -34,15 +34,6 @@ void LongestWhiteColumnSearch(const uint8 *image,
                               int16 *left_max_count,
                               int16 *right_max_count);
 
-/**
- * 最小二乘拟合 center = slope * row + intercept。
- * center_line[0] 对应 row0，point_count 表示参与拟合的连续中线点数。
- * 返回 1 表示拟合成功，并通过 slope 输出斜率；返回 0 表示输入无效。
- */
-uint8 LeastSquaresFit(const int16 *center_line,
-                      uint8 point_count,
-                      float *slope);
-
 typedef struct
 {
     float fKp;          // 比例系数

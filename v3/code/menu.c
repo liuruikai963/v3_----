@@ -100,32 +100,6 @@ void add_value_uint8(struct page * tg, char * name, unsigned char* v, uint8_t dt
 
 
 //-------------------------------------------------------------------------------------------------------------------
-//  @brief      向页面添加分割标题行（横线装饰）
-//  @param      tg                  目标页面指针
-//  @param      name                标题文字
-//  @param      length              标题文字有效长度
-//  @return     void
-//  @since      v1.0
-//  Sample usage:
-//-------------------------------------------------------------------------------------------------------------------
-void add_title(struct page * tg, char * name, char length)
-{
-    struct item it;
-    uint8 i;
-
-    it.type = title;
-    it.name[0] = ' ';
-    for(i=1;i<6;i++)
-            it.name[i] = '-';
-    for(;i<6+length;i++)
-            it.name[i] = name[i - 6];
-    for(;i<19;i++)
-            it.name[i] = '-';
-    it.name[i] = 0;
-    tg->itemlist[(int)tg->count++] = it;
-}
-
-//-------------------------------------------------------------------------------------------------------------------
 //  @brief      向页面添加float浮点可调参数项
 //  @param      tg                  目标页面指针
 //  @param      name                参数名称

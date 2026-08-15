@@ -6,6 +6,116 @@
 > 记录顺序：新 → 旧（顶部最新）。
 
 ---
+
+### 2026-08-08 | 减速区大/小减速状态保持（修复大减速只生效一帧）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 保持逻辑 | `Motion Control.c` | 减速区分支改为"新进入才按前驱直道计数分流，已在减速区内保持原类型"，避免大减速（-300 反转减速）只生效 1 帧后掉回小减速 |
+| 上位机同步 | `D:\MRS\host_computer\main.py` | `_update_road_panel` 新增 `frame_road_brake` 逐帧缓存保持状态，回退/重看帧显示一致；`_reset_straight_counter` 同步清空 |
+
+---
+
+### 2026-08-08 | 双板引脚配置统一管理（board_config.h）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增 | `v3/code/board_config.h` | 两套硬件方案引脚集中管理：第一套=胡子晨板子（BOARD_VER_A）、第二套=裸片专用（BOARD_VER_B），改开关宏即切换 |
+| 修改 | `my_sd_card.h` | SD SPI 号/引脚/CS 改为引用 BOARD_SD_*（修复原外设号 SPI_2 与 SPI1_MAP1 引脚不匹配、MOSI/MISO 定义颠倒） |
+| 修改 | `zf_device_oled.h` | OLED D0/D1/RES/CS/DC 改为引用 BOARD_OLED_*（软 SPI） |
+| 修改 | `zf_device_imu660ra.h` | IMU SPI 号/引脚/CS 改为引用 BOARD_IMU_*（修复原外设号 SPI_3 与 SPI2_MAP0 引脚不匹配） |
+| 修改 | `menu.h` | KEY MKEY_1~6 改为引用 BOARD_KEY_* |
+
+---
+
+### 2026-08-08 | 新增摄像头初始化诊断页面 (CAM Diag)
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 替换 UART RX Test | `my_menu_demo.c` | 新增 `camera_diag_page()` 分步检测 SCCB(IIC)→UART5→DVP 数据口，显示每步结果与硬件排查建议 |
+| 菜单注册 | `my_menu_demo.c` | `" UART RX Test"` → `" CAM Diag"` |
+| 删除无用宏 | `my_menu_demo.c` | 删除 `UART_RX_TEST_BAUD` |
+
+---
+
+### 2026-08-08 | 电机测试速度调整
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| MOTOR_TEST_SPEED | `my_menu_demo.c` | 1500 → 5000（50% 占空比） |
+
+---
+
+### 2026-08-08 | 运动控制默认参数调整（第四轮）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认值 | `config.c` | straight=3400、short=500、curve=2900、aim_row=33、auto_run_timeout=14 |
+
+---
+
+### 2026-08-08 | 运动控制默认参数调整（第三轮）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认值 | `config.c` | straight=3500、auto_run_timeout=13、track_threshold=150；straight PD Kp=55/Kd=60；short Kp=95；curve Kp=100/Kd=140.5 |
+
+---
+
+### 2026-08-08 | 巡航速度允许负值（下限 -3000）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 运行钳位 0→-3000 | `Motion Control.c` | `ApplyParams` 三个 cruise 下限、`mc_steering_control` 的 base_speed 下限全部放开到 -3000（负数=基础反转/后退驱动） |
+| 存档校验 0→-3000 | `flash.c`、`my_menu_demo.c` | Flash/SD 槽位校验同步放宽，旧存档（非负）不受影响、无需重新保存 |
+
+---
+
+### 2026-08-08 | 运动控制默认参数调整（第二轮）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认值 | `config.c` | straight=3900、curve=2800；straight PD Kp=65/Kd=70；short/curve PD Kp=91、short MaxOut=5200→5400 |
+
+---
+
+### 2026-08-08 | 上位机与 MCU 十字补线参数对齐
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 下拐点稳定阈值 5→3 | `Scene_optimization_algorithm.c` | `FindLeftDownCornerFromUp`/`FindRightDownCornerFromUp` 连续两行稳定阈值 `<5`→`<3`（与上位机一致，十字识别更严格） |
+| 补线停止行数 5→10 | `Scene_optimization_algorithm.c` | `SC_UPPER_STOP_VALID_ROWS` 5→10（与上位机 `upper_cross_stop_valid_rows=10` 一致，近端真实边界段保留更多） |
+
+### 2026-08-08 | 删除 3×3 均值滤波（MCU 与上位机同步）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 上位机去滤波 | `D:\MRS\host_computer\algorithms\mycar_algorithm.py` | 删除 `_mean_filter`，Otsu/搜线直接用原图；`tools/analysis/analyze_cross.py`、`analyze_frame167.py` 同步 |
+| MCU 滤波停用标注 | `General_algorithm.c` | `AverageFilter3x3` 无调用者（帧率考虑），保留函数但注释说明已停用 |
+
+### 2026-08-08 | 死代码清理
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 删除 `motor_get_pwm_duty` | `motor.c/h` | 无调用者 |
+| 删除 `LeastSquaresFit` | `General_algorithm.c/h` | 已被"交点行号锁定法"取代（现用 `mc_fit_edge_slope`） |
+| 删除 test 页整链 | `my_menu_demo.c/h`、`menu.c/h` | `test_page`/`demo`/`demo_sd_ready`/`demo_save_to_sd`/`demo_load_from_sd`/`DEMO_SD_MAGIC`/`add_title`（test 页无菜单入口，main 从不调用） |
+
+### 2026-08-08 | 运动控制默认参数调整
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 默认值 | `config.c` | straight=3600、short=0、curve=2700、aim_row=35、curve_row_threshold=52；short/curve PD：Kp=90、Kd=130（MaxOut 5200/5400 不变） |
+
+### 2026-08-08 | 文档清理
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 删除失效文档 | `D:\MRS\host_computer\README.md`、`D:\MRS\host_computer\docs\智能车项目聊天交接总结.md` | 内容与当前算法完全不符（旧 Otsu 分块/窗口搜索体系） |
+| 重写 | `CONTEXT.md` | 更新为当前算法、菜单、参数状态 |
+
+---
+
 ### 2026-07-31 | 内部静态默认值与 config.c 对齐
 
 | 改动 | 文件 | 详情 |

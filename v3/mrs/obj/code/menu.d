@@ -2,25 +2,26 @@ code/menu.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.c \
  D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_oled.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_typedef.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_gpio.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rcc.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core/core_riscv.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_gpio.h \
- D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_exti.h \
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h \
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_headfile.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_adc.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core/core_riscv.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_bkp.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_can.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_crc.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_dac.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_dbgmcu.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_dma.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_exti.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_flash.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_fsmc.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_gpio.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_i2c.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_iwdg.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_pwr.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rcc.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rtc.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_sdio.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_spi.h \
@@ -45,6 +46,7 @@ code/menu.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.c \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_debug.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_exti.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_flash.h \
+ D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_gpio.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_pit.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_pwm.h \
  D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_spi.h \
@@ -93,7 +95,8 @@ code/menu.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.c \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/menu.h \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/Motion\ Control.h \
  D:\MRS\project\summer\ÂãÆ¬\v3\code/Scene_optimization_algorithm.h \
- D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h
+ D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h \
+ D:/MRS/project/summer/ÂãÆ¬/v3/code/board_config.h
 
 D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.h:
 
@@ -101,21 +104,17 @@ D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device/zf_device_oled.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_typedef.h:
 
-D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_gpio.h:
+D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h:
 
-D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rcc.h:
-
-D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x.h:
-
-D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core/core_riscv.h:
-
-D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_gpio.h:
-
-D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_exti.h:
+D:\MRS\project\summer\ÂãÆ¬\v3\code/board_config.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_headfile.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_adc.h:
+
+D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x.h:
+
+D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core/core_riscv.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_bkp.h:
 
@@ -129,15 +128,21 @@ D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_dbgmcu.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_dma.h:
 
+D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_exti.h:
+
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_flash.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_fsmc.h:
+
+D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_gpio.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_i2c.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_iwdg.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_pwr.h:
+
+D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rcc.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral/ch32v30x_rtc.h:
 
@@ -186,6 +191,8 @@ D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common/zf_common_debug.h:
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_exti.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_flash.h:
+
+D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_gpio.h:
 
 D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver/zf_driver_pit.h:
 
@@ -284,3 +291,5 @@ D:\MRS\project\summer\ÂãÆ¬\v3\code/Motion\ Control.h:
 D:\MRS\project\summer\ÂãÆ¬\v3\code/Scene_optimization_algorithm.h:
 
 D:\MRS\project\summer\ÂãÆ¬\v3\code/config.h:
+
+D:/MRS/project/summer/ÂãÆ¬/v3/code/board_config.h:

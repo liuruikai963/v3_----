@@ -11,6 +11,7 @@
 #include "stdint.h"
 #include "zf_device_oled.h"
 #include "zf_driver_gpio.h"
+#include "board_config.h"
 
 //结构体定义
 struct item                                     //菜单选项
@@ -73,13 +74,13 @@ struct page
 //#define MKEY_6       E3                      // leave
 
 
-//裸片专用不要删除
-#define MKEY_1       E3                      // K1 up
-#define MKEY_2       E5                      // K2 down
-#define MKEY_3       E6                      // K3 add
-#define MKEY_4       E4                      // K4 sub
-#define MKEY_5       E2                      // K5 enter
-#define MKEY_6       C13                     // K6 leave
+// 按键引脚由 board_config.h 统一管理（两套硬件方案切换）
+#define MKEY_1       BOARD_KEY_1                 // K1 up
+#define MKEY_2       BOARD_KEY_2                 // down
+#define MKEY_3       BOARD_KEY_3                 // add
+#define MKEY_4       BOARD_KEY_4                 // sub
+#define MKEY_5       BOARD_KEY_5                 // enter
+#define MKEY_6       BOARD_KEY_6                 // leave
 
 
 //#define KEY_8       P33_13                       //other1
@@ -104,7 +105,6 @@ void add_text(struct page * tg, char * name, char * text);
 void add_switc(struct page * tg, char * name, int16 * v, void (*operate)());
 void add_func(struct page * tg, char * name, void (*v)());
 void add_value_int32(struct page * tg, char * name, int32 * v, int32 dt, void (*changedCallBack)());
-void add_title(struct page * tg, char * name, char length);
 void MenuRender(char full_update);
 void OLED_BeginUpdate(void);
 void MenuCmd(char cmd);
