@@ -85,7 +85,7 @@ static uint8 mc_param_values_valid(void)
     if(straight_speed < -3000.0f || straight_speed > 10000.0f) return 0;
     if(curve_speed < -3000.0f || curve_speed > 10000.0f) return 0;
     if(short_speed < -3000.0f || short_speed > 10000.0f) return 0;
-    if(brake_speed < -3000.0f || brake_speed > 10000.0f) return 0;
+    if(brake_speed < -6000.0f || brake_speed > 10000.0f) return 0;
     if(aim_row < 1.0f || aim_row > (float)MT9V03X_H) return 0;
     if(deadzone < 0.0f || deadzone > 20.0f) return 0;
     if(track_th < 0.0f || track_th > 255.0f) return 0;
@@ -94,7 +94,7 @@ static uint8 mc_param_values_valid(void)
     if(short_th < 0.0f || short_th > 5.0f) return 0;
     if(curve_th < 0.0f || curve_th > 5.0f) return 0;
     if(gyro_kd < 0.0f || gyro_kd > 30.0f) return 0;
-    if(inner_min < -5000.0f || inner_min > 7000.0f) return 0;
+    if(inner_min < -6000.0f || inner_min > 7000.0f) return 0;
     if(!mc_pd_values_valid(buf[11].float_type, buf[12].float_type,
                            buf[13].float_type, buf[14].float_type)) return 0;
     if(!mc_pd_values_valid(buf[15].float_type, buf[16].float_type,

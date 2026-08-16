@@ -131,12 +131,12 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(p->straight_cruise < -3000 || p->straight_cruise > 10000) return 0;
     if(p->curve_cruise < -3000 || p->curve_cruise > 10000) return 0;
     if(p->short_cruise < -3000 || p->short_cruise > 10000) return 0;
-    if(p->brake_cruise < -3000 || p->brake_cruise > 10000) return 0;
+    if(p->brake_cruise < -6000 || p->brake_cruise > 10000) return 0;
     if(p->aim_row < 1 || p->aim_row > MC_IMAGE_H) return 0;
     if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
     if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
     if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
-    if(p->inner_min_speed < -5000 || p->inner_min_speed > 7000) return 0;
+    if(p->inner_min_speed < -6000 || p->inner_min_speed > 7000) return 0;
     if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
     if(!sd_profile_float_valid(p->short_threshold, 0.0f, 69.0f)) return 0;
     if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 69.0f)) return 0;

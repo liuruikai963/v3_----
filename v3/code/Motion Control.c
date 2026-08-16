@@ -119,9 +119,14 @@ static void mc_clear_all_pd(void) {
  */
 static void mc_force_road_type(MotionRoadType road_type) {
     if (road_type != g_road_type) {
+        tag_PD_T *prev_pd = mc_active_pd();   // 切换前的 PD 对象
         g_road_type = road_type;
-        General_PD_Clear(mc_active_pd()); // 新控制器不继承旧道路的D项历史
-        g_pd_output = 0.0f;
+        // 短直道↔长直道共用 g_straight_pd：D 历史保持连续，不清 PD；
+        // 其余类型切换（PD 对象不同）才清新控制器的 D 项历史，避免输出突变。
+        if (mc_active_pd() != prev_pd) {
+            General_PD_Clear(mc_active_pd()); // 新控制器不继承旧道路的D项历史
+            g_pd_output = 0.0f;
+        }
     }
     g_road_candidate = g_road_type;
     g_road_candidate_frames = 0;
@@ -322,7 +327,12 @@ static void mc_image_process(void) {
         int16 pd_error = g_deviation;
         int16 abs_dev = pd_error;
         if (abs_dev < 0) abs_dev = -abs_dev;
-        if (abs_dev < g_steer_deadzone) pd_error = 0;
+        if (abs_dev < g_steer_deadzone) {
+            // 死区内清零 PD 全部历史（含 last_error），避免回中瞬间 D 项用
+            // "0 - 上次误差" 产生反向冲击（曾见 dev=0 但 pd 非零的帧）。
+            General_PD_Clear(mc_active_pd());
+            pd_error = 0;
+        }
         g_pd_output = General_PD_Calculate(
             mc_active_pd(), (float)pd_error);
     }
@@ -411,8 +421,8 @@ static void mc_steering_control(void) {
     }
 
     // ── 限幅基准速度 ──
-    // 允许 -3000~8000：负数=基础反转（后退）驱动，配合 steer 差速实现原地/急调头。
-    base_speed = clamp_i16(base_speed, -3000, MC_MOTOR_LIMIT);
+    // 允许 -6000~8000：负数=基础反转（后退）驱动，配合 steer 差速实现原地/急调头。
+    base_speed = clamp_i16(base_speed, -6000, MC_MOTOR_LIMIT);
 
     // ── 对称差速：PD和陀螺仪结果都允许使单侧电机反转 ──
     left_value  = (float)base_speed + steer;
@@ -667,7 +677,7 @@ void MotionControl_ApplyParams(void) {
     g_short_cruise_speed = g_mc_short_cruise_speed;
     g_curve_cruise_speed = g_mc_curve_cruise_speed;
     g_mc_brake_cruise_speed = clamp_i16(
-        g_mc_brake_cruise_speed, -3000, MC_MOTOR_LIMIT);
+        g_mc_brake_cruise_speed, -6000, MC_MOTOR_LIMIT);
     g_brake_cruise_speed = g_mc_brake_cruise_speed;
 
     g_mc_aim_row = clamp_i16(g_mc_aim_row, 1, MC_IMAGE_H);
@@ -695,7 +705,7 @@ void MotionControl_ApplyParams(void) {
     g_mc_gyro_kd = clamp_i16(g_mc_gyro_kd, 0, 30);
     g_gyro_kd = g_mc_gyro_kd;
 
-    g_mc_inner_min_speed = clamp_i16(g_mc_inner_min_speed, -5000, MC_MOTOR_LIMIT);
+    g_mc_inner_min_speed = clamp_i16(g_mc_inner_min_speed, -6000, MC_MOTOR_LIMIT);
     g_inner_min_speed = g_mc_inner_min_speed;
 
     // Kp/Kd范围0~500，Alpha范围0~1，MaxOut范围0~10000。
