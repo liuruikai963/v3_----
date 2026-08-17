@@ -30,6 +30,7 @@
 static int16   g_straight_cruise_speed = 2800; // 直道巡航速度
 static int16   g_short_cruise_speed = 2200;    // 小减速巡航速度（前驱非长直道的减速区）
 static int16   g_curve_cruise_speed = 1900;    // 弯道巡航速度
+static int16   g_s_curve_cruise_speed = 1900;  // S弯道巡航速度（默认复用弯道，ApplyParams同步）
 static int16   g_brake_cruise_speed = 0;       // 大减速巡航速度（长直道后进减速区使用）
 static int16   g_aim_row      = 31;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
 static uint8   g_track_threshold = 150;// 出线检测灰度平均值阈值
@@ -44,6 +45,12 @@ static int16   g_inner_min_speed = 0;    // 内侧轮速度下限：负=允许�
 #define MC_LONG_STRAIGHT_FRAMES   35
 // 连续直道帧数（跨帧计数；进入减速区/弯道或发车等待期清零）
 static int16 g_straight_frame_count = 0;
+
+// S弯道判定参数（与上位机一致）
+#define MC_S_CURVE_CONFIRM_ROWS   4     // 单个拐点：候选反转后连续4行同向 → 确认
+#define MC_S_CURVE_MIN_POINTS     2     // 确认拐点数 ≥ 2 → 判为S弯道
+// 跨帧历史：前两帧是否S弯道（防误判强制用）
+static uint8 g_s_prev_frames[2] = {0, 0};
 
 // ─────────── 图像边缘与中线（公开给 Scene 模块读取）───────────
 int16 g_left_edge[MC_IMAGE_H];
@@ -99,10 +106,11 @@ static float abs_float(float value) {
 }
 
 static tag_PD_T *mc_active_pd(void) {
+    if (g_road_type == MC_ROAD_S_CURVE) return &g_s_curve_pd;
     if (g_road_type == MC_ROAD_CURVE) return &g_curve_pd;
     if (g_road_type == MC_ROAD_BIG_BRAKE) return &g_brake_pd;
     if (g_road_type == MC_ROAD_SMALL_BRAKE) return &g_short_pd;
-    return &g_straight_pd;   // 长直道/短直道均用直道PD
+    return &g_straight_pd;   // 长直道/短直道 均用直道PD
 }
 
 static void mc_clear_all_pd(void) {
@@ -110,6 +118,7 @@ static void mc_clear_all_pd(void) {
     General_PD_Clear(&g_short_pd);
     General_PD_Clear(&g_curve_pd);
     General_PD_Clear(&g_brake_pd);
+    General_PD_Clear(&g_s_curve_pd);
     g_pd_output = 0.0f;
 }
 
@@ -178,6 +187,61 @@ static float mc_first_intersection(const int16 *edge, float a, float b)
 }
 
 /**
+ * S弯道拐点检测（与上位机 _detect_s_curve_points 完全一致）
+ * 逐行比较中线 x 坐标的趋势：
+ *   - x 不变的行直接跳过（不参与任何逻辑）
+ *   - 趋势反转时标记候选，连续 MC_S_CURVE_CONFIRM_ROWS 行新趋势持续才确认
+ *   - 中途变回旧趋势 → 噪点丢弃
+ * 返回确认的拐点数（≥ MC_S_CURVE_MIN_POINTS → S弯道）。
+ */
+static int16 mc_detect_s_curve(void)
+{
+    int16 row;
+    int16 last_trend = 0;       // 0=未确定, 1=增, -1=减
+    int16 candidate_row = -1;   // 候选拐点行号
+    int16 candidate_trend = 0;  // 候选点的新趋势
+    int16 confirm_count = 0;    // 连续匹配候选新趋势的行数
+    int16 confirmed = 0;        // 确认拐点数
+
+    for(row = 1; row < MC_IMAGE_H; row++) {
+        int16 delta = g_center_line[row] - g_center_line[row - 1];
+        int16 trend;
+        if(delta > 0)      trend = 1;
+        else if(delta < 0) trend = -1;
+        else continue;      // x 不变：直接跳过
+
+        if(candidate_row >= 0) {
+            // 验证候选点
+            if(trend == candidate_trend) {
+                confirm_count++;
+                if(confirm_count >= MC_S_CURVE_CONFIRM_ROWS) {
+                    confirmed++;                    // 确认 S 弯道点
+                    last_trend = candidate_trend;
+                    candidate_row = -1;
+                    candidate_trend = 0;
+                    confirm_count = 0;
+                }
+            } else {
+                // 变回旧趋势 → 噪点，丢弃候选
+                candidate_row = -1;
+                candidate_trend = 0;
+                confirm_count = 0;
+            }
+        } else {
+            if(last_trend == 0) {
+                last_trend = trend;
+            } else if(trend != last_trend) {
+                // 趋势反转 → 新候选
+                candidate_row = row;
+                candidate_trend = trend;
+                confirm_count = 0;
+            }
+        }
+    }
+    return confirmed;
+}
+
+/**
  * 直弯判断（交点行号锁定法）：
  *   左右边界各拟合斜率并钳位 → 求与近处偏移13px参考线的交点行号 →
  *   锁定更近一侧（g_lock_side/g_lock_row）→ 按阈值分类：
@@ -193,6 +257,10 @@ static void mc_update_road_by_auxiliary_lines(void)
     float right_b = mc_fit_edge_slope(g_right_edge);
     float left_row, right_row;
     uint8 base_type;   // 0=直道, 1=减速区, 2=弯道
+    uint8 is_s_curve;    // 1=本帧按S弯道处理
+    uint8 s_curve_forced; // 1=本帧为强制纠正（不计入S历史，强制只使用一次）
+    is_s_curve = 0;
+    s_curve_forced = 0;
     if(left_b > -0.35f) left_b = -0.35f; else if(left_b < -1.2f) left_b = -1.2f;
     if(right_b < 0.35f) right_b = 0.35f; else if(right_b > 1.2f) right_b = 1.2f;
     left_row = mc_first_intersection(g_left_edge, g_left_edge[0] - 13.0f, left_b);
@@ -209,6 +277,28 @@ static void mc_update_road_by_auxiliary_lines(void)
     else if(g_lock_row <= g_curve_row_threshold) base_type = 2;
     else base_type = 1;
 
+    // ── S弯道检测（优先级最高）──
+    //   与上位机一致：拐点数≥2 → S弯道；前两帧S + 当前减速区/十字补线 → 强制S
+    if(!g_cross_active) {
+        if(mc_detect_s_curve() >= MC_S_CURVE_MIN_POINTS) is_s_curve = 1;
+        else if(base_type == 1 && g_s_prev_frames[0] && g_s_prev_frames[1]) {
+            is_s_curve = 1;   // 防误判：连续两帧S之后出现减速区 → 强制S
+            s_curve_forced = 1;
+        }
+    } else if(g_s_prev_frames[0] && g_s_prev_frames[1]) {
+        is_s_curve = 1;   // 防误判：连续两帧S之后出现十字补线 → 强制S
+        s_curve_forced = 1;
+    }
+    // 跨帧历史移位：强制帧不计入S历史（强制只使用一次，避免连锁强制）
+    g_s_prev_frames[1] = g_s_prev_frames[0];
+    g_s_prev_frames[0] = (uint8)(is_s_curve && !s_curve_forced);
+
+    if(is_s_curve) {
+        mc_force_road_type(MC_ROAD_S_CURVE);
+        g_straight_frame_count = 0;
+        return;
+    }
+
     // 发车等待期：照常判定道路类型，但直道帧数不累计（1s等待不算进长直道）。
     if(g_prestart_ticks > 0) {
         if(base_type == 0) mc_force_road_type(MC_ROAD_SHORT_STRAIGHT);
@@ -224,8 +314,10 @@ static void mc_update_road_by_auxiliary_lines(void)
         else
             mc_force_road_type(MC_ROAD_SHORT_STRAIGHT);
     } else if(base_type == 1) {
-        // 减速区：新进入才按前驱直道计数分流（≥阈值→大减速，否则小减速）；
-        // 已在减速区内（上一帧是大/小减速）保持原类型，避免大减速只生效一帧后掉回小减速。
+        // 减速区：类型由"进入减速区时的前驱状态"决定并在减速区内保持：
+        //   前驱长直道   → 大减速（保持到离开减速区）
+        //   前驱短直道   → 小减速（保持到离开减速区）
+        //   已在减速区   → 保持进入时定的类型
         if(g_road_type != MC_ROAD_BIG_BRAKE && g_road_type != MC_ROAD_SMALL_BRAKE) {
             if(g_straight_frame_count >= MC_LONG_STRAIGHT_FRAMES)
                 mc_force_road_type(MC_ROAD_BIG_BRAKE);
@@ -394,14 +486,16 @@ static void mc_steering_control(void) {
     float peak;
     int16 left, right;
 
-    if (g_road_type == MC_ROAD_CURVE)
+    if (g_road_type == MC_ROAD_S_CURVE)
+        base_speed = g_s_curve_cruise_speed;
+    else if (g_road_type == MC_ROAD_CURVE)
         base_speed = g_curve_cruise_speed;
     else if (g_road_type == MC_ROAD_BIG_BRAKE)
         base_speed = g_brake_cruise_speed;
     else if (g_road_type == MC_ROAD_SMALL_BRAKE)
         base_speed = g_short_cruise_speed;
     else
-        base_speed = g_straight_cruise_speed;   // 长直道/短直道均用直道速度
+        base_speed = g_straight_cruise_speed;   // 长直道/短直道 均用直道速度
 
     // ── 发车前等待1秒：IMU滤波稳定 + 摄像头热身，不驱动电机 ──
     if (g_prestart_ticks > 0) {
@@ -489,6 +583,7 @@ void MotionControl_Init(void) {
     g_road_candidate = MC_ROAD_SHORT_STRAIGHT;
     g_road_candidate_frames = 0;
     g_straight_frame_count = 0;                // 连续直道帧数清零
+    g_s_prev_frames[0] = g_s_prev_frames[1] = 0; // S弯道跨帧历史清零
     g_pd_output = 0.0f;
     g_motor_left = g_motor_right = 0;          // 电机输出缓存
     g_mode = MC_MODE_IDLE;                     // 默认待机模式
@@ -505,6 +600,9 @@ void MotionControl_Init(void) {
     General_PD_Update(&g_brake_pd,
                       g_brake_pd.fKp, g_brake_pd.fKd,
                       g_brake_pd.alpha, g_brake_pd.fMax_Out);
+    General_PD_Update(&g_s_curve_pd,
+                      g_s_curve_pd.fKp, g_s_curve_pd.fKd,
+                      g_s_curve_pd.alpha, g_s_curve_pd.fMax_Out);
     mc_clear_all_pd();
 
     // ── 边界/中线默认居中 ──
@@ -623,6 +721,7 @@ void MotionControl_SetMode(MotionControlMode mode) {
         g_road_candidate = MC_ROAD_SHORT_STRAIGHT;
         g_road_candidate_frames = 0;
         g_straight_frame_count = 0;
+        g_s_prev_frames[0] = g_s_prev_frames[1] = 0; // S弯道跨帧历史清零
         g_lock_side = 0;
         g_lock_row = -1.0f;
         g_prestart_ticks = 200;                         // 发车前等待1秒（200×5ms）
@@ -671,11 +770,14 @@ void MotionControl_ApplyParams(void) {
         g_mc_straight_cruise_speed, -3000, MC_MOTOR_LIMIT);
     g_mc_curve_cruise_speed = clamp_i16(
         g_mc_curve_cruise_speed, -3000, MC_MOTOR_LIMIT);
+    g_mc_s_curve_cruise_speed = clamp_i16(
+        g_mc_s_curve_cruise_speed, -3000, MC_MOTOR_LIMIT);
     g_mc_short_cruise_speed = clamp_i16(
         g_mc_short_cruise_speed, -3000, MC_MOTOR_LIMIT);
     g_straight_cruise_speed = g_mc_straight_cruise_speed;
     g_short_cruise_speed = g_mc_short_cruise_speed;
     g_curve_cruise_speed = g_mc_curve_cruise_speed;
+    g_s_curve_cruise_speed = g_mc_s_curve_cruise_speed;
     g_mc_brake_cruise_speed = clamp_i16(
         g_mc_brake_cruise_speed, -6000, MC_MOTOR_LIMIT);
     g_brake_cruise_speed = g_mc_brake_cruise_speed;
@@ -745,6 +847,15 @@ void MotionControl_ApplyParams(void) {
     if (g_brake_pd.fMax_Out < 0.0f) g_brake_pd.fMax_Out = 0.0f;
     if (g_brake_pd.fMax_Out > 10000.0f) g_brake_pd.fMax_Out = 10000.0f;
 
+    if (g_s_curve_pd.fKp < 0.0f) g_s_curve_pd.fKp = 0.0f;
+    if (g_s_curve_pd.fKp > 500.0f) g_s_curve_pd.fKp = 500.0f;
+    if (g_s_curve_pd.fKd < 0.0f) g_s_curve_pd.fKd = 0.0f;
+    if (g_s_curve_pd.fKd > 500.0f) g_s_curve_pd.fKd = 500.0f;
+    if (g_s_curve_pd.alpha < 0.0f) g_s_curve_pd.alpha = 0.0f;
+    if (g_s_curve_pd.alpha > 1.0f) g_s_curve_pd.alpha = 1.0f;
+    if (g_s_curve_pd.fMax_Out < 0.0f) g_s_curve_pd.fMax_Out = 0.0f;
+    if (g_s_curve_pd.fMax_Out > 10000.0f) g_s_curve_pd.fMax_Out = 10000.0f;
+
     General_PD_Update(&g_straight_pd,
                       g_straight_pd.fKp, g_straight_pd.fKd,
                       g_straight_pd.alpha, g_straight_pd.fMax_Out);
@@ -757,4 +868,7 @@ void MotionControl_ApplyParams(void) {
     General_PD_Update(&g_brake_pd,
                       g_brake_pd.fKp, g_brake_pd.fKd,
                       g_brake_pd.alpha, g_brake_pd.fMax_Out);
+    General_PD_Update(&g_s_curve_pd,
+                      g_s_curve_pd.fKp, g_s_curve_pd.fKd,
+                      g_s_curve_pd.alpha, g_s_curve_pd.fMax_Out);
 }

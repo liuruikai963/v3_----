@@ -30,11 +30,12 @@ int16  g_mc_curve_row_threshold = 50; // 锁定交点行号≤此值：弯道
 int16  g_mc_short_row_threshold = 55; // 锁定交点行号≤此值：减速区（大/小减速）
 
 // ─────────── 巡航速度（直道 → 大减速 → 小减速 → 弯道）───────────
-// 范围 -3000~8000，负=基础反转
+// 范围 -6000~8000，负=基础反转
 int16  g_mc_straight_cruise_speed = 3700; // 直道：保留速度，入弯前由道路分类提前降速
-int16  g_mc_brake_cruise_speed    = -2500; // 大减速：长直道后进减速区（负=反转减速）
-int16  g_mc_short_cruise_speed    = 400;  // 小减速：直弯过渡速度（0=不主动加速；负=反转减速过渡）
+int16  g_mc_brake_cruise_speed    = -3300; // 大减速：长直道后进减速区（负=反转减速）
+int16  g_mc_short_cruise_speed    = 800;  // 小减速：直弯过渡速度（0=不主动加速；负=反转减速过渡）
 int16  g_mc_curve_cruise_speed    = 3000; // 弯道巡航速度
+int16  g_mc_s_curve_cruise_speed  = 3000; // S弯道巡航速度（默认复用弯道，可独立调节）
 
 // ─────────── 转向 PD（直道 → 大减速 → 小减速 → 弯道）───────────
 // Kp: 0.0~500.0  -- 越大回正越猛，过大会高频抖
@@ -69,7 +70,15 @@ tag_PD_T g_short_pd = {
 // 弯道 PD
 tag_PD_T g_curve_pd = {
     .fKp = 110.0f,      // 弯道转向力度
-    .fKd = 47.0f,       // 弯道D项
+    .fKd = 40.0f,       // 弯道D项
     .fMax_Out = 5400.0f, // 弯道PD输出上限
+    .alpha = 1.0f        // 不滤波
+};
+
+// S弯道 PD（默认复用弯道参数，可独立调节）
+tag_PD_T g_s_curve_pd = {
+    .fKp = 110.0f,      // S弯道转向力度
+    .fKd = 40.0f,       // S弯道D项
+    .fMax_Out = 5400.0f, // S弯道PD输出上限
     .alpha = 1.0f        // 不滤波
 };

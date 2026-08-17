@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x0003u      // v3: 新增 brake 大减速速度+PD；旧存档因版本不匹配不再加载，需重新保存
+#define SD_PROFILE_VERSION  0x0004u      // v4: 新增 s_curve 大S弯速度+PD；旧存档因版本不匹配不再加载，需重新保存
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
@@ -75,6 +75,11 @@ typedef struct
     float brake_kd;
     float brake_alpha;
     float brake_max_out;
+    int16 s_curve_cruise;    // S弯道巡航速度（默认复用弯道，可独立调节）
+    float s_curve_kp;
+    float s_curve_kd;
+    float s_curve_alpha;
+    float s_curve_max_out;
 } SDProfilePayload;
 
 _Static_assert(SD_PROFILE_HEADER_SIZE + sizeof(SDProfilePayload) <= SD_BLOCK_SIZE,
@@ -88,6 +93,7 @@ struct page straight_tune_page = {0};
 struct page short_tune_page = {0};
 struct page curve_tune_page = {0};
 struct page brake_tune_page = {0};
+struct page s_curve_tune_page = {0};
 struct page data_page    = {0};
 struct page auto_run_page = {0};
 struct page sd_card_page = {0};
@@ -157,6 +163,11 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
        || !sd_profile_float_valid(p->brake_kd, 0.0f, 500.0f)
        || !sd_profile_float_valid(p->brake_alpha, 0.0f, 1.0f)
        || !sd_profile_float_valid(p->brake_max_out, 0.0f, 10000.0f)) return 0;
+    if(p->s_curve_cruise < -3000 || p->s_curve_cruise > 10000) return 0;
+    if(!sd_profile_float_valid(p->s_curve_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->s_curve_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->s_curve_alpha, 0.0f, 1.0f)
+       || !sd_profile_float_valid(p->s_curve_max_out, 0.0f, 10000.0f)) return 0;
     return 1;
 }
 
@@ -192,6 +203,11 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->brake_kd = g_brake_pd.fKd;
     p->brake_alpha = g_brake_pd.alpha;
     p->brake_max_out = g_brake_pd.fMax_Out;
+    p->s_curve_cruise = g_mc_s_curve_cruise_speed;
+    p->s_curve_kp = g_s_curve_pd.fKp;
+    p->s_curve_kd = g_s_curve_pd.fKd;
+    p->s_curve_alpha = g_s_curve_pd.alpha;
+    p->s_curve_max_out = g_s_curve_pd.fMax_Out;
 }
 
 static void sd_profile_apply(const SDProfilePayload *p)
@@ -226,6 +242,11 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_brake_pd.fKd = p->brake_kd;
     g_brake_pd.alpha = p->brake_alpha;
     g_brake_pd.fMax_Out = p->brake_max_out;
+    g_mc_s_curve_cruise_speed = p->s_curve_cruise;
+    g_s_curve_pd.fKp = p->s_curve_kp;
+    g_s_curve_pd.fKd = p->s_curve_kd;
+    g_s_curve_pd.alpha = p->s_curve_alpha;
+    g_s_curve_pd.fMax_Out = p->s_curve_max_out;
     MotionControl_ApplyParams();                                                // 同步算法内部值和OLED变量
 }
 
@@ -541,6 +562,8 @@ void data_page_update(void)
     disp_lock_row = status.lock_row;
     if (status.cross_active)
         strcpy(disp_road, "CROSS ");
+    else if (status.road_type == MC_ROAD_S_CURVE)
+        strcpy(disp_road, "SCURV ");
     else if (status.road_type == MC_ROAD_CURVE)
         strcpy(disp_road, "CURVE ");
     else if (status.road_type == MC_ROAD_BIG_BRAKE)
@@ -1054,6 +1077,7 @@ void menu_demo_init(void)
     add_subpage(&drive_tune_page, " Brake", &brake_tune_page);
     add_subpage(&drive_tune_page, " Short", &short_tune_page);
     add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
+    add_subpage(&drive_tune_page, " S-Curve", &s_curve_tune_page);
     add_value(&drive_tune_page, "CurveRow", &g_mc_curve_row_threshold, 1, motion_params_changed);
     add_value(&drive_tune_page, "ShortRow", &g_mc_short_row_threshold, 1, motion_params_changed);
     add_value(&drive_tune_page, "GyroKd",
@@ -1124,6 +1148,22 @@ void menu_demo_init(void)
                            0.05f, 1, 2, motion_params_changed);
     add_value_float_format(&brake_tune_page, "MaxOut",
                            &g_brake_pd.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
+
+    // ---- S弯道参数页：Cruise + 完整PD（共5项，默认复用弯道，可独立调节） ----
+    add_value(&s_curve_tune_page, "Cruise",
+              &g_mc_s_curve_cruise_speed, 100, motion_params_changed);
+    add_value_float_format(&s_curve_tune_page, "Kp",
+                           &g_s_curve_pd.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&s_curve_tune_page, "Kd",
+                           &g_s_curve_pd.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&s_curve_tune_page, "Alpha",
+                           &g_s_curve_pd.alpha,
+                           0.05f, 1, 2, motion_params_changed);
+    add_value_float_format(&s_curve_tune_page, "MaxOut",
+                           &g_s_curve_pd.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
 
     // ---- 自动巡线页 ----

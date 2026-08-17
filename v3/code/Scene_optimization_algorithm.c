@@ -151,8 +151,8 @@ int16 FindLeftUpCorner(const int16 *left_edge,
     if (valid_start >= H) valid_start = H - 1;
 
     for (i = valid_start + 1; i < H - 2; i++) {
-        if ((left_edge[i] - left_edge[i - 1]) < -3              // 向左突变
-         && sc_abs(left_edge[i + 1] - left_edge[i]) < 4
+          if ((left_edge[i] - left_edge[i - 1]) < -3              // 向左突变
+           && sc_abs(left_edge[i + 1] - left_edge[i]) < 4
          && sc_abs(left_edge[i + 2] - left_edge[i + 1]) < 4
          && boundary_left[i]
          && left_edge[i] < W - 7
@@ -186,8 +186,8 @@ int16 FindRightUpCorner(const int16 *right_edge,
     if (valid_start >= H) valid_start = H - 1;
 
     for (i = valid_start + 1; i < H - 2; i++) {
-        if ((right_edge[i] - right_edge[i - 1]) > 3              // 向右突变
-         && sc_abs(right_edge[i + 1] - right_edge[i]) < 4
+          if ((right_edge[i] - right_edge[i - 1]) > 3              // 向右突变
+           && sc_abs(right_edge[i + 1] - right_edge[i]) < 4
          && sc_abs(right_edge[i + 2] - right_edge[i + 1]) < 4
          && boundary_right[i]
          && right_edge[i] > 2
@@ -218,11 +218,11 @@ int16 FindLeftDownCornerFromUp(const int16 *left_edge,
     if (up_row <= 0 || up_row > H - 2) return -1;
 
     for (i = up_row - 1; i >= 1; i--) {
-        if (sc_abs(left_edge[i] - left_edge[i - 1]) < 3
-         && sc_abs(left_edge[i + 1] - left_edge[i]) < 3
-         && (left_edge[i + 2] - left_edge[i + 1]) > 3        // 向右突变
-         && boundary_left[i + 1]                              // 真实跳变边界
-         && left_edge[i + 1] < W - 8)
+          if (sc_abs(left_edge[i] - left_edge[i - 1]) < 3
+           && sc_abs(left_edge[i + 1] - left_edge[i]) < 3
+           && (left_edge[i + 2] - left_edge[i + 1]) > 3        // 向右突变
+           && boundary_left[i + 1]                              // 真实跳变边界
+           && left_edge[i + 1] < W - 8)
         {
             return (int16)(i + 1);
         }
@@ -250,11 +250,11 @@ int16 FindRightDownCornerFromUp(const int16 *right_edge,
     if (up_row <= 0 || up_row > H - 2) return -1;
 
     for (i = up_row - 1; i >= 1; i--) {
-        if (sc_abs(right_edge[i] - right_edge[i - 1]) < 3
-         && sc_abs(right_edge[i + 1] - right_edge[i]) < 3
-         && (right_edge[i + 2] - right_edge[i + 1]) < -3    // 向左突变
-         && boundary_right[i + 1]
-         && right_edge[i + 1] > 2)
+          if (sc_abs(right_edge[i] - right_edge[i - 1]) < 3
+           && sc_abs(right_edge[i + 1] - right_edge[i]) < 3
+           && (right_edge[i + 2] - right_edge[i + 1]) < -3    // 向左突变
+           && boundary_right[i + 1]
+           && right_edge[i + 1] > 2)
         {
             return (int16)(i + 1);
         }

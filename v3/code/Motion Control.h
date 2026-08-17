@@ -42,7 +42,8 @@ typedef enum
     MC_ROAD_LONG_STRAIGHT,       // 长直道：直道判定 + 连续直道帧数 ≥ 35（复用直道PD/速度）
     MC_ROAD_SMALL_BRAKE,         // 小减速：减速区 + 前驱非长直道（复用短直道PD/速度）
     MC_ROAD_BIG_BRAKE,           // 大减速：减速区 + 前驱长直道（使用大减速PD/速度）
-    MC_ROAD_CURVE                // 弯道：交点行 ≤ 弯道阈值
+    MC_ROAD_CURVE,               // 弯道：交点行 ≤ 弯道阈值
+    MC_ROAD_S_CURVE              // S弯道：中线趋势反转点≥2（使用S弯道独立PD/速度，默认复用弯道）
 } MotionRoadType;
 
 // OLED 和调试模块一次取得完整状态，避免大量零散 Getter。

@@ -45,6 +45,7 @@ extern int16  g_mc_straight_cruise_speed;
 extern int16  g_mc_curve_cruise_speed;
 extern int16  g_mc_short_cruise_speed;
 extern int16  g_mc_brake_cruise_speed;   // 大减速巡航速度（长直道后进减速区使用）
+extern int16  g_mc_s_curve_cruise_speed; // S弯道巡航速度（默认复用弯道，可独立调节）
 extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
@@ -58,6 +59,7 @@ extern tag_PD_T g_straight_pd;
 extern tag_PD_T g_short_pd;
 extern tag_PD_T g_curve_pd;
 extern tag_PD_T g_brake_pd;           // 大减速PD（长直道后进减速区使用）
+extern tag_PD_T g_s_curve_pd;         // S弯道PD（默认复用弯道，可独立调节）
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);
