@@ -7,6 +7,121 @@
 
 ---
 
+### 2026-08-18 | 强制弯道区间添加蜂鸣器进出提示
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 蜂鸣器 | `Motion Control.c` | 新增 `g_force_curve_active` 边沿检测：进入/退出强制弯道区间各响一次 250ms 非阻塞（仅 Auto Run，0,0/无效区间不响），Init/SetMode 复位 |
+
+---
+
+### 2026-08-18 | 新增强制弯道区间（区间内全按弯道处理）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 参数 | `config.c`/`config.h` | `g_mc_force_curve_start`/`g_mc_force_curve_end`（默认0,0=关闭，0~25s，OLED步长0.1，含发车等待1s） |
+| 控制逻辑 | `Motion Control.c` | `mc_force_curve_in()` 判定（仅 Auto Run 生效）；`mc_update_road_by_auxiliary_lines` 最前强制 `MC_ROAD_CURVE`（弯道速度+弯道PD），清直道计数与S历史；重叠时强制弯道优先 |
+| Flash 存档 | `flash.c` | 升级 v14：buf 扩至 48 项，[43]start、[44]end；版本/校验/魔数移至 [45]/[46]/[47] |
+| SD 存档 | `my_menu_demo.c` | 版本号保持 v7：payload 末尾新增 `force_curve_start/end`（旧存档缺失字段填 0=关闭），含校验/保存/加载 |
+| OLED 菜单 | `my_menu_demo.c` | Speed 页新增 `CrvStart`/`CrvEnd`（步长0.1，显示1位小数） |
+| 回传协议 | `my_menu_demo.c` + `host_computer/profile_protocol.py` | 字段 force_curve_start/force_curve_end |
+
+> 行为：区间内（从进入 Auto Run 起计时，含发车等待1s）无论画面为何一律按弯道处理（弯道速度+弯道PD，不识别S弯/长直道/减速区）；区间外照常分类。0,0=关闭。Flash 需重新保存。
+
+---
+
+### 2026-08-18 | S弯可用窗口内禁止十字补线
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 十字补线 | `Motion Control.c` | `mc_image_process`：运行时刻处于 S 弯可用窗口内时跳过 `DiagonalCrossRepair`（斜入十字）与 `CrossLineRepair`（普通十字补线），`g_cross_active` 恒 0，本帧走普通归线 |
+
+> 行为：S弯窗口 [start,end] 内十字检测与补线完全关闭，S弯识别不被十字误判干扰；窗口外十字补线照常。0,0/无效窗口不影响。
+
+---
+
+### 2026-08-18 | S弯可用窗口：NoS 单参数 → start/end 双参数（OLED可调）+ 蜂鸣器双边沿提示
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 参数改造 | `config.c`/`config.h` | `g_mc_no_s_seconds` 拆为 `g_mc_no_s_start`（默认12.5）+ `g_mc_no_s_end`（默认25），均 0~25s；start=0且end=0（或end<=start）关闭S弯识别 |
+| 控制逻辑 | `Motion Control.c` | 新增 `g_run_ticks`（进入 Auto Run 起 5ms 滴答，含发车等待1s）；S弯仅在窗口 [start,end] 内识别，窗口外/关闭时跳过识别且清零S历史；`mc_s_window_enabled/in` 辅助函数 |
+| 蜂鸣器 | `Motion Control.c` | 窗口边沿检测 `g_s_window_active`：进入窗口（解除禁用）与退出窗口各响一次 250ms 非阻塞 |
+| Flash 存档 | `flash.c` | 升级 v13：buf 扩至 46 项，[41]start、[42]end；版本/校验/魔数移至 [43]/[44]/[45] |
+| SD 存档 | `my_menu_demo.c` | **版本号保持 v7**：payload 末尾 no_s_seconds → no_s_start/no_s_end；`sd_profile_decode` 放宽长度检查（旧存档兼容载入：缺失的 no_s_end 填 0，旧 no_s 值自然落在 start） |
+| OLED 菜单 | `my_menu_demo.c` | Speed 页 `NoS` 拆为 `NoSStart`/`NoSEnd`，步长 0.1s，显示 1 位小数 |
+| 回传协议 | `my_menu_demo.c` + `host_computer/profile_protocol.py` | 字段 no_s_seconds → no_s_start/no_s_end，上位机槽位读取同步 |
+
+> 行为：S弯仅在 [start,end]（从进入 Auto Run 起计时，含发车等待1s）窗口内识别；窗口外/关闭时不识别。进入与退出窗口各响 250ms。SD 旧存档（仅 no_s_seconds）可直接 Load：旧值自动落在 start，end 补 0（此时窗口无效=关闭S识别），在 OLED 调好 end 后 Save 即补全为新格式，旧数据全程不被破坏。Flash 需重新保存。
+
+---
+
+### 2026-08-16 | 蜂鸣器改非阻塞 + S弯解除提示音（删除测试菜单）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 非阻塞驱动 | `my_buzzer.c/.h` | 删除阻塞 beep 与测试页用 API，改为 `buzzer_beep_ms()`（非阻塞）+ `buzzer_tick()`（5ms 驱动自动关）；极性确认为高电平触发 |
+| 触发提示 | `Motion Control.c` | 禁S倒计时首次减到 0（本次 Auto Run 第一次解除禁用）时 `buzzer_beep_ms(250)` 响一次；`g_no_s_fired` 防重复；`ControlTick` 任意模式调用 `buzzer_tick()`；`MotionControl_Init` 调 `buzzer_init()` |
+| 删除菜单 | `my_menu_demo.c` | 移除 Buzzer Test 测试页与主菜单项（及 include） |
+
+> 行为：Auto Run 发车后 NoS 禁用期结束的瞬间蜂鸣器响 250ms（非阻塞，不卡转向控制），每轮 Auto Run 只响一次。
+
+---
+
+### 2026-08-16 | 参数槽位回传补齐（上位机可见 s_curve/长直道/起步加速/禁S）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 单片机发送 | `my_menu_demo.c` | `sd_profile_send` 在 brake_max_out 后追加输出 s_curve_*、long_*、launch_speed、launch_seconds、no_s_seconds（协议字段与 payload 一致） |
+| 上位机解析 | `host_computer/profile_protocol.py` | `PROFILE_FIELDS` 新增 15 个字段：S弯道(5)、长直道(5)、起步加速速度/时长(2)、禁S时长(1)，读取参数槽位窗口可显示 |
+
+> 之前：单片机回传仅到 brake_max_out，上位机字段表也不含新参数 → 槽位读取看不到。现已两端同步。
+
+---
+
+### 2026-08-16 | 发车后禁用S弯道（NoS）：进入Auto Run起 N 秒内不识别S弯
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增参数 | `config.c`/`config.h` | `g_mc_no_s_seconds`（默认12.0s，OLED可调0~16，0=不禁用；含发车等待1s） |
+| 控制逻辑 | `Motion Control.c` | 进入 AUTO_RUN 置 `g_no_s_ticks_left = seconds×200`（5ms滴答）；超时倒计时旁同步递减；S弯检测处倒计时>0 时跳过识别且清零S历史（防禁用期累计） |
+| Flash 存档 | `flash.c` | 升级 v12：buf 扩至 45 项，[41]禁S时长；版本/校验/魔数移至 [42]/[43]/[44] |
+| SD 存档 | `my_menu_demo.c` | SD_PROFILE_VERSION 升 v7，payload 新增 `no_s_seconds`，含校验/保存/加载 |
+| OLED 菜单 | `my_menu_demo.c` | Speed 页新增 `NoS`（步长0.5s，显示1位小数） |
+
+> 行为：Auto Run 开始后 12 秒内（含发车等待 1 秒）跳过 S 弯识别，本帧按普通道路分类；12s 后恢复。Flash/SD 旧参数需重新保存。
+
+---
+
+### 2026-08-16 | 新增起步加速（Launch）：发车等待1s后固定速度 + 直道PD 持续可调时长
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增参数 | `config.c`/`config.h` | `g_mc_launch_speed`（默认4000）、`g_mc_launch_seconds`（默认1.0s，0=关闭，上限5s） |
+| 控制逻辑 | `Motion Control.c` | 发车等待（g_prestart_ticks=200）结束瞬间启动起步加速：`mc_steering_control` 中 base_speed 强制 `g_launch_speed`；分类层强制短直道（转向固定用直道PD）；直道帧计数不累计；持续 `launch_seconds×200` 滴答后结束恢复正常 |
+| 复位 | `Motion Control.c` | 超时/出线/重新发车（SetMode/mc_init）复位 `g_launch_active` 与剩余滴答 |
+| Flash 存档 | `flash.c` | 升级 v11：buf 扩至 44 项，[39]起步速度、[40]起步时长（秒）；版本/校验/魔数移至 [41]/[42]/[43] |
+| SD 存档 | `my_menu_demo.c` | SD_PROFILE_VERSION 升 v6，payload 新增 launch 2 字段，含校验/保存/加载 |
+| OLED 菜单 | `my_menu_demo.c` | Speed 页新增 `LaunchSpeed`（步长100）与 `LaunchTime`（步长0.1s） |
+
+> 行为：Auto Run 发车 → 1秒等待（不动电机）→ 起步加速（固定速度4000、直道PD、直道计数不累计）→ 时长到后恢复正常道路控制。Flash/SD 旧参数需重新保存。
+
+---
+
+### 2026-08-16 | 长直道独立 PD 与速度（g_long_pd / long_cruise）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 新增参数 | `config.c`/`config.h` | 新增 `g_mc_long_straight_cruise_speed`（默认3700复用直道）与 `g_long_pd`（默认60/70/4000复用直道），可独立调节 |
+| 控制使用 | `Motion Control.c` | `mc_active_pd()` 长直道→`g_long_pd`；base_speed 长直道→`g_long_straight_cruise_speed`；短直道仍用 `g_straight_pd`/`g_straight_cruise_speed`；PD 校验/初始化/`mc_clear_all_pd`/ApplyParams 同步新增 |
+| Flash 存档 | `flash.c` | 升级 v10：buf 扩至 42 项，[34]长直道速度、[35]~[38]长直道PD；版本/校验/魔数移至 [39]/[40]/[41]；旧存档不再加载 |
+| SD 存档 | `my_menu_demo.c` | SD_PROFILE_VERSION 升 v5，payload 末尾新增 long 5 字段，含校验/保存/加载 |
+| OLED 菜单 | `my_menu_demo.c` | Drive Tune 新增 "L-Straight" 子页（Cruise + Kp/Kd/Alpha/MaxOut） |
+
+> 行为变化：短直道↔长直道不再共用直道 PD，切换时按 PD 对象变化清理 D 历史。Flash/SD 旧参数需重新保存。
+
+---
+
 ### 2026-08-08 | PD 内存管理改进（短/长直道 D 项连续 + 死区清 last_error）
 
 | 改动 | 文件 | 详情 |

@@ -101,7 +101,8 @@ code/Motion\ Control.d: \
  D:/MRS/project/summer/ÂãÆ¬/v3/code/General_algorithm.h \
  D:/MRS/project/summer/ÂãÆ¬/v3/code/motor.h \
  D:/MRS/project/summer/ÂãÆ¬/v3/code/Scene_optimization_algorithm.h \
- D:/MRS/project/summer/ÂãÆ¬/v3/code/sd_record.h
+ D:/MRS/project/summer/ÂãÆ¬/v3/code/sd_record.h \
+ D:/MRS/project/summer/ÂãÆ¬/v3/code/my_buzzer.h
 
 D:/MRS/project/summer/ÂãÆ¬/v3/code/Motion\ Control.h:
 
@@ -306,3 +307,5 @@ D:/MRS/project/summer/ÂãÆ¬/v3/code/motor.h:
 D:/MRS/project/summer/ÂãÆ¬/v3/code/Scene_optimization_algorithm.h:
 
 D:/MRS/project/summer/ÂãÆ¬/v3/code/sd_record.h:
+
+D:/MRS/project/summer/ÂãÆ¬/v3/code/my_buzzer.h:

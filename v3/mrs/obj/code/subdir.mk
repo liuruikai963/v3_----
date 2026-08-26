@@ -13,6 +13,7 @@ D:/MRS/project/summer/ÂãÆ¬/v3/code/flash.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/imu_calculate.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/motor.c \
+D:/MRS/project/summer/ÂãÆ¬/v3/code/my_buzzer.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/my_menu_demo.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/my_sd_card.c \
 D:/MRS/project/summer/ÂãÆ¬/v3/code/pid.c \
@@ -27,6 +28,7 @@ OBJS += \
 ./code/imu_calculate.o \
 ./code/menu.o \
 ./code/motor.o \
+./code/my_buzzer.o \
 ./code/my_menu_demo.o \
 ./code/my_sd_card.o \
 ./code/pid.o \
@@ -41,6 +43,7 @@ C_DEPS += \
 ./code/imu_calculate.d \
 ./code/menu.d \
 ./code/motor.d \
+./code/my_buzzer.d \
 ./code/my_menu_demo.d \
 ./code/my_sd_card.d \
 ./code/pid.d \
@@ -70,6 +73,9 @@ code/menu.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/menu.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\ÂãÆ¬\Libraries\doc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_components" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Ld" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Startup" -I"D:\MRS\project\summer\ÂãÆ¬\v3\user\inc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device" -I"D:\MRS\project\summer\ÂãÆ¬\v3\code" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/motor.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/motor.c
+	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\ÂãÆ¬\Libraries\doc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_components" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Ld" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Startup" -I"D:\MRS\project\summer\ÂãÆ¬\v3\user\inc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device" -I"D:\MRS\project\summer\ÂãÆ¬\v3\code" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
+	@	@
+code/my_buzzer.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/my_buzzer.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\ÂãÆ¬\Libraries\doc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_components" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Core" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Ld" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\sdk\Startup" -I"D:\MRS\project\summer\ÂãÆ¬\v3\user\inc" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_common" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_device" -I"D:\MRS\project\summer\ÂãÆ¬\v3\code" -I"D:\MRS\project\summer\ÂãÆ¬\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/my_menu_demo.o: D:/MRS/project/summer/ÂãÆ¬/v3/code/my_menu_demo.c

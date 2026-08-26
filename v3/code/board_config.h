@@ -93,4 +93,11 @@
 #error "board_config.h: 必须将 BOARD_VER_A 或 BOARD_VER_B 置为 1"
 #endif
 
+// ═══════════════════ 蜂鸣器 BUZZER（有源，高电平触发） ═══════════════════
+#if BOARD_VER_A
+#define BOARD_BUZZER_PIN        (E0)    // 第一套：PE0
+#else
+#define BOARD_BUZZER_PIN        (E13)   // 第二套：PE13
+#endif
+
 #endif /* CODE_BOARD_CONFIG_H_ */

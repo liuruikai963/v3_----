@@ -42,6 +42,7 @@ extern uint8       imu_init_ok;
 
 // 运动控制参数（运行时可变，Flash 持久化）
 extern int16  g_mc_straight_cruise_speed;
+extern int16  g_mc_long_straight_cruise_speed; // 长直道巡航速度（默认复用直道，可独立调节）
 extern int16  g_mc_curve_cruise_speed;
 extern int16  g_mc_short_cruise_speed;
 extern int16  g_mc_brake_cruise_speed;   // 大减速巡航速度（长直道后进减速区使用）
@@ -53,9 +54,16 @@ extern int16  g_mc_auto_run_timeout;
 extern float  g_mc_dev_lpf_alpha;
 extern int16  g_mc_curve_row_threshold;
 extern int16  g_mc_short_row_threshold;
+extern float  g_mc_launch_seconds;   // 起步加速持续时间（秒，0=关闭），发车等待1s后生效
+extern int16  g_mc_launch_speed;     // 起步加速速度（期间转向用直道PD）
+extern float  g_mc_no_s_start;     // S弯道可用窗口开始时刻（秒），含发车等待1s
+extern float  g_mc_no_s_end;       // S弯道可用窗口结束时刻（秒）；start=0且end=0关闭S弯识别
+extern float  g_mc_force_curve_start; // 强制弯道区间开始时刻（秒），0,0=关闭
+extern float  g_mc_force_curve_end;   // 强制弯道区间结束时刻（秒），区间内全按弯道处理
 extern int16  g_mc_gyro_kd;
-extern int16  g_mc_inner_min_speed;   // 内侧轮速度下限：负=允许反转幅度，正=最低正转（仅OLED调节，不存Flash/SD卡）
+extern int16  g_mc_inner_min_speed;   // 内侧轮速度下限：负=允许反转幅度，正=最低正转
 extern tag_PD_T g_straight_pd;
+extern tag_PD_T g_long_pd;            // 长直道PD（默认复用直道，可独立调节）
 extern tag_PD_T g_short_pd;
 extern tag_PD_T g_curve_pd;
 extern tag_PD_T g_brake_pd;           // 大减速PD（长直道后进减速区使用）
