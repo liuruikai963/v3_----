@@ -8,8 +8,8 @@
       "args": [],
       "stopAtEntry": false,
       "externalConsole": true,
-      "cwd": "d:/MRS/project/summer/裸片/v3/code",
-      "program": "d:/MRS/project/summer/裸片/v3/code/build/Debug/outDebug",
+      "cwd": "d:/MRS/project/summer/三轮/my_car/code",
+      "program": "d:/MRS/project/summer/三轮/my_car/code/build/Debug/outDebug",
       "MIMode": "gdb",
       "miDebuggerPath": "gdb",
       "setupCommands": [
