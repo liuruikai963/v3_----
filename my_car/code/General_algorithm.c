@@ -169,7 +169,9 @@ void LongestWhiteColumnSearch(const uint8 *image,
                               uint8 *left_found,
                               uint8 *right_found,
                               int16 *left_max_count,
-                              int16 *right_max_count)
+                              int16 *right_max_count,
+                              int16 *left_max_col_out,
+                              int16 *right_max_col_out)
 {
     int16 row, col;
     int16 mid;
@@ -203,10 +205,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
     }
 
     // 左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
-    // 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
+    // 排除最左20列(0~19)与最右20列(167~187)，最长白列只能落在 [20, 167]（与上位机保持完全一致）。
     left_max_col = mid;
     *left_max_count = 0;
-    for (col = (int16)width - 32; col >= 31; col--)
+    for (col = (int16)width - 21; col >= 20; col--)
     {
         if (col_white_count[col] > *left_max_count)
         {
@@ -216,10 +218,10 @@ void LongestWhiteColumnSearch(const uint8 *image,
     }
 
     // 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
-    // 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
+    // 排除最左20列(0~19)与最右20列(167~187)，最长白列只能落在 [20, 167]（与上位机保持完全一致）。
     right_max_col = mid;
     *right_max_count = 0;
-    for (col = 31; col < (int16)width - 31; col++)
+    for (col = 20; col < (int16)width - 20; col++)
     {
         if (col_white_count[col] > *right_max_count)
         {
@@ -227,6 +229,9 @@ void LongestWhiteColumnSearch(const uint8 *image,
             right_max_col = col;
         }
     }
+
+    if (left_max_col_out != 0) *left_max_col_out = left_max_col;
+    if (right_max_col_out != 0) *right_max_col_out = right_max_col;
 
     // 长度 L 表示从 row0 向下连续白点数，有效行范围就是 row < L。
     // 超出此范围后已遇到黑色，不再扫描更远处可能出现的孤立白块。

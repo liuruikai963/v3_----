@@ -42,7 +42,8 @@ typedef enum
     MC_ROAD_SMALL_BRAKE,         // 小减速：减速区 + 前驱非长直道
     MC_ROAD_BIG_BRAKE,           // 大减速：减速区 + 前驱长直道
     MC_ROAD_CURVE,               // 弯道：交点行 ≤ 弯道阈值
-    MC_ROAD_S_CURVE              // S弯道：中线趋势反转点≥2（使用S弯道独立PD/速度，默认复用弯道）
+    MC_ROAD_S_CURVE,             // S弯道：中线趋势反转点≥2（使用S弯道独立PD/速度，默认复用弯道）
+    MC_ROAD_ROUNDABOUT           // 环岛：环岛状态机激活（状态1~7）
 } MotionRoadType;
 
 // OLED 和调试模块一次取得完整状态，避免大量零散 Getter。
@@ -75,6 +76,8 @@ typedef struct
     uint8 auto_run_locked;
     uint8 cross_active;         // 十字补线激活标志
     uint8 diag_state;           // 斜入状态：0无 1左有效 2右有效 3左无效 4右无效
+    uint8 roundabout_state;     // 环岛状态：0~8
+    uint8 roundabout_side;      // 环岛侧向：0无 1左 2右
 } MotionControlStatus;
 
 // Scene_optimization_algorithm 当前仍直接使用以下边界结果。

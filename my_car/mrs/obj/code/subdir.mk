@@ -17,6 +17,7 @@ D:/MRS/project/summer/三轮/my_car/code/my_buzzer.c \
 D:/MRS/project/summer/三轮/my_car/code/my_menu_demo.c \
 D:/MRS/project/summer/三轮/my_car/code/my_sd_card.c \
 D:/MRS/project/summer/三轮/my_car/code/pid.c \
+D:/MRS/project/summer/三轮/my_car/code/roundabout.c \
 D:/MRS/project/summer/三轮/my_car/code/sd_record.c 
 
 OBJS += \
@@ -32,6 +33,7 @@ OBJS += \
 ./code/my_menu_demo.o \
 ./code/my_sd_card.o \
 ./code/pid.o \
+./code/roundabout.o \
 ./code/sd_record.o 
 
 C_DEPS += \
@@ -47,6 +49,7 @@ C_DEPS += \
 ./code/my_menu_demo.d \
 ./code/my_sd_card.d \
 ./code/pid.d \
+./code/roundabout.d \
 ./code/sd_record.d 
 
 
@@ -85,6 +88,9 @@ code/my_sd_card.o: D:/MRS/project/summer/三轮/my_car/code/my_sd_card.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\三轮\Libraries\doc" -I"D:\MRS\project\summer\三轮\libraries\zf_components" -I"D:\MRS\project\summer\三轮\libraries\sdk\Core" -I"D:\MRS\project\summer\三轮\libraries\sdk\Ld" -I"D:\MRS\project\summer\三轮\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\三轮\libraries\sdk\Startup" -I"D:\MRS\project\summer\三轮\my_car\user\inc" -I"D:\MRS\project\summer\三轮\libraries\zf_common" -I"D:\MRS\project\summer\三轮\libraries\zf_device" -I"D:\MRS\project\summer\三轮\my_car\code" -I"D:\MRS\project\summer\三轮\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/pid.o: D:/MRS/project/summer/三轮/my_car/code/pid.c
+	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\三轮\Libraries\doc" -I"D:\MRS\project\summer\三轮\libraries\zf_components" -I"D:\MRS\project\summer\三轮\libraries\sdk\Core" -I"D:\MRS\project\summer\三轮\libraries\sdk\Ld" -I"D:\MRS\project\summer\三轮\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\三轮\libraries\sdk\Startup" -I"D:\MRS\project\summer\三轮\my_car\user\inc" -I"D:\MRS\project\summer\三轮\libraries\zf_common" -I"D:\MRS\project\summer\三轮\libraries\zf_device" -I"D:\MRS\project\summer\三轮\my_car\code" -I"D:\MRS\project\summer\三轮\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
+	@	@
+code/roundabout.o: D:/MRS/project/summer/三轮/my_car/code/roundabout.c
 	@	@	riscv-none-embed-gcc -march=rv32imafc -mabi=ilp32f -msmall-data-limit=8 -mno-save-restore -O0 -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -fno-common -pedantic -Wunused -Wuninitialized -Wall  -g -I"D:\MRS\project\summer\三轮\Libraries\doc" -I"D:\MRS\project\summer\三轮\libraries\zf_components" -I"D:\MRS\project\summer\三轮\libraries\sdk\Core" -I"D:\MRS\project\summer\三轮\libraries\sdk\Ld" -I"D:\MRS\project\summer\三轮\libraries\sdk\Peripheral" -I"D:\MRS\project\summer\三轮\libraries\sdk\Startup" -I"D:\MRS\project\summer\三轮\my_car\user\inc" -I"D:\MRS\project\summer\三轮\libraries\zf_common" -I"D:\MRS\project\summer\三轮\libraries\zf_device" -I"D:\MRS\project\summer\三轮\my_car\code" -I"D:\MRS\project\summer\三轮\libraries\zf_driver" -std=gnu11 -MMD -MP -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
 	@	@
 code/sd_record.o: D:/MRS/project/summer/三轮/my_car/code/sd_record.c

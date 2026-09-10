@@ -47,6 +47,7 @@ extern int16  g_mc_curve_cruise_speed;
 extern int16  g_mc_short_cruise_speed;
 extern int16  g_mc_brake_cruise_speed;   // 大减速巡航速度（长直道后进减速区使用）
 extern int16  g_mc_s_curve_cruise_speed; // S弯道巡航速度（默认复用弯道，可独立调节）
+extern int16  g_mc_roundabout_cruise_speed; // 环岛巡航速度（默认复用弯道，可独立调节）
 extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
 extern int16  g_mc_steer_deadzone;
@@ -65,11 +66,13 @@ extern tagPID_T g_straight_steer_pid;
 extern tagPID_T g_long_steer_pid;            // 长直道PD（默认复用直道，可独立调节）
 extern tagPID_T g_short_steer_pid;
 extern tagPID_T g_curve_steer_pid;
+extern tagPID_T g_roundabout_steer_pid;        // 环岛转向PD（默认与弯道一致，可独立调节）
 extern tagPID_T g_brake_steer_pid;           // 大减速PD（长直道后进减速区使用）
-extern tagPID_T g_s_curve_steer_pid;         // S弯道PD（默认复用弯道，可独立调节）
-extern tagPID_T g_left_speed_pid;             // 左轮速度PI
-extern tagPID_T g_right_speed_pid;            // 右轮速度PI
-extern tagPID_T g_launch_speed_pid;           // 起步低速区速度PI（左右统一，0~150低速区间使用）
+// extern tagPID_T g_s_curve_steer_pid;         // S弯道PD（当前不使用，已注释）
+extern tagPID_T g_speed_pid;                   // 常规/直道速度PI（参数源，左右两个运行实例共享这套参数）
+extern tagPID_T g_curve_speed_pid;             // 弯道专属速度PI（参数源，弯道工况独立调节）
+extern tagPID_T g_roundabout_speed_pid;        // 环岛专属速度PI（参数源，环岛工况独立调节）
+extern tagPID_T g_launch_speed_pid;            // 起步低速区速度PI（参数源，发车起步区间使用）
 
 // MC 参数 Flash 存储
 void mc_param_load_from_flash(void);

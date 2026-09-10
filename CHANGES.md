@@ -7,6 +7,69 @@
 
 ---
 
+### 2026-09-10 | 0~200 起步低速区速度PI恢复（抑制翘头，与开环弹射兼容无冲突）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 起步速度PI闭环 | `Motion Control.c` | 1. 恢复实测速度绝对值 `< 200` 的起步低速区判定，左右轮独立按实际编码器转速平滑调用 `g_launch_speed_pid`（MaxOut 限幅 3600，有效抑制静止起步猛加速和翘头）；超过 200 后平滑接入直道 `g_speed_pid` 或专属工况 PI；<br>2. 与开环死加速互不冲突：若启用 `LaunchTime`，开环弹射优先执行；弹射结束或 `LaunchTime=0` 时直接无缝走 0~200 起步速度闭环。 |
+| 调参菜单挂载 | `my_menu_demo.c` | 在 `Drive Tune` 菜单中重新挂载 `Launch Spd` 子页（Kp、Ki、MaxI、MaxOut），支持 OLED 屏端直接微调起步低速区 PI。 |
+
+---
+
+### 2026-09-10 | 环岛独立转向PD与速度PI建立、Flash升级v20、菜单与上位机全量同步
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 独立控制环 | `config.h`/`config.c`/`Motion Control.c` | 1. 建立独立的环岛转向 PD `g_roundabout_steer_pid`（初始默认与弯道一致：Kp=120, Kd=80, MaxOut=5400）；<br>2. 建立独立的环岛专属速度 PI `g_roundabout_speed_pid`（初始默认与弯道一致：Kp=25, Ki=1.2, MaxI=1300, MaxOut=3500）；<br>3. `mc_active_pd()` 与 `mc_active_speed_param()` 在 `MC_ROAD_ROUNDABOUT` 工况下分别独立选用此两套控制器，不再复用/借用弯道实例。 |
+| Flash 存储升级 | `flash.c` | 升级 Flash 参数版本至 v20 (`0x00140000`)；扩展 `FLASH_BUF_SIZE` 为 71，分配 `buf[60..63]` 存储环岛转向 PD，`buf[64..67]` 存储环岛速度 PI，校验范围扩充至 68 元素并严格校验范围。 |
+| OLED 交互增强 | `my_menu_demo.c` | 在 `Drive Tune` 菜单中新增 `Roundabout` 子页（Cruise, Kp, Kd, MaxOut）与 `Rnd Spd` 子页（Kp, Ki, MaxI, MaxOut），支持独立调参并统一限幅同步。 |
+| SD 存档与协议 | `my_menu_demo.c` | 升级 `SD_PROFILE_VERSION` 至 v12 (`0x000Cu`)；`SDProfilePayload` 扩展 7 个 float 字段，`sd_profile_send()` 串口完整输出环岛转向与速度环 PID。 |
+| 上位机协议同步 | `host_computer/profile_protocol.py` | `PROFILE_FIELDS` 同步扩展 7 项字段（`roundabout_kp/kd/max_out` 与 `roundabout_speed_kp/ki/max_iout/max_out`），上位机参数读取页面直接显示并支持一键复制。 |
+
+---
+
+### 2026-09-10 | 上位机接口同步与起步死加速目标速度置0
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 起步目标速度 | `Motion Control.c` | 起步开环固定 PWM 弹射（死加速）期间，`g_target_speed_left` 与 `g_target_speed_right` 直接置 0（不再误赋值为 4300 PWM），确保 SD 记录与上位机回放/波形图中不产生误导性超大目标速度。 |
+| 上位机参数协议 | `host_computer/profile_protocol.py` | `PROFILE_FIELDS` 新增 `("roundabout_cruise", "环岛巡航速度", int)`，与 MCU SD 槽位回传协议对齐。 |
+| 单片机槽位回传 | `my_menu_demo.c` | 升级 `SD_PROFILE_VERSION` 至 v11 (`0x000Bu`)；`SDProfilePayload` 新增 `roundabout_cruise` 字段（含合法性校验、捕获、应用与 UART3 回传发送）。 |
+| 道路类型映射 | `host_computer/sd_record_window.py` / `tools/analyze_run.py` | 道路类型枚举补齐 `6: '环岛'`，上位机离线分析与回放页面可直接将 road_type=6 显示为 "环岛"。 |
+
+---
+
+### 2026-09-10 | 环岛算法移植（8状态机、单向递增、1D零大数组补线、独立巡航与弯道PD）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 环岛核心算法 | `roundabout.h`/`roundabout.c` | 独立文件模块：完整实现上位机 8 状态机（单向递增无回退，状态停留防卡死超时保护），上/中/下/出环拐点检测、四点与多点最小二乘直线拟合、上拐点对侧拉线入环、出环拐点拉线出环、直道摆正与拉线直行；采用 1D 原地补线，**零大数组**，全模块静态内存开销仅 28 字节（总 RAM 保持在 80.16%）。 |
+| 调度与控制层 | `Motion Control.c`/`Motion Control.h` | 1. 严格时序：环岛处理执行在十字检测之前，环岛激活（状态 1~7）期间完全旁路十字补线与普通弯道归线；<br>2. 道路类型新增 `MC_ROAD_ROUNDABOUT`；<br>3. 控制策略方案三落地：启用独立巡航速度 `g_mc_roundabout_cruise_speed`（默认与弯道一致 420），转向 PD 与速度 PI 复用弯道参数（`g_curve_steer_pid` / `g_curve_speed_pid`）；<br>4. 统一状态结构体新增 `roundabout_state` 与 `roundabout_side`。 |
+| 参数配置与存储 | `config.c`/`config.h`/`flash.c` | 1. `config.c`/`config.h` 新增 `g_mc_roundabout_cruise_speed = 420`；<br>2. Flash 存储升级至 v19 (`0x00130000`)，复用空闲槽位 `buf[45]` 保存/加载环岛巡航速度，带数值范围校验（-3000~10000）。 |
+| OLED 交互 | `my_menu_demo.c` | 1. `Drive Tune` 菜单新增 `RndCruise` 调参项（步长 5）；<br>2. `Data` 监视页 `disp_road` 实时显示环岛状态与侧向（如 `RND1L`、`RND4R`），一目了然。 |
+
+---
+
+### 2026-09-10 | 起步加速改为开环固定PWM弹射（方案A，不走速度环）
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 起步控制 | `Motion Control.c` | 方案 A 落地：在 `g_launch_active` 期间，基础推力直接赋值为固定 PWM `g_launch_speed`，完全跳过速度 PI 计算，不计算速度误差与积分；同时叠加直道转向 PD 纠偏（防止跑偏）；弹射倒计时结束清空 PID 状态，由常规速度闭环平稳接管。 |
+| 菜单精简 | `my_menu_demo.c` | 由于起步直接使用固定开环 PWM（在 `Speed` 页调 `LaunchSpeed` 占空比与 `LaunchTime` 时间），驱动调参主菜单不再挂载多余的 `Launch Spd` 速度 PI 子页，逻辑统一清爽。 |
+
+---
+
+### 2026-09-10 | 速度环双参数解耦与弯道专属速度PI改造、S弯底层清理
+
+| 改动 | 文件 | 详情 |
+|---|---|---|
+| 参数体系 | `config.c`/`config.h` | 1. 左/右轮速度环统一调参源 `g_speed_pid`，底层左右轮独立运行实例；<br>2. 新增弯道专属速度PI参数源 `g_curve_speed_pid`（默认 Kp=35, Ki=1.7, MaxI=2000, MaxOut=5000）；<br>3. 注释未使用的 `g_s_curve_steer_pid`。 |
+| 控制闭环 | `Motion Control.c` | 1. 策略 B：速度环采用平滑参数更新，彻底移除 `\|speed\| < 150` 低速硬切与 `PID_Clear`，左右轮积分连续无顿挫；<br>2. 5ms 周期根据发车起步/弯道/直道动态选择参数源；<br>3. 修复 `mc_s_window_in()` 恒返回 0，彻底消除因未用S弯时间窗口误跳过十字补线的重大隐患；<br>4. 注释掉所有与 S 弯 steer pid 相关的调用。 |
+| OLED 菜单 | `my_menu_demo.c` | 形式二落地：`Drive Tune` 菜单下设立三个独立的参数子页：<br>- `Speed PID`（常规/直道速度PI，调 `g_speed_pid`）；<br>- `Curve Spd`（弯道速度PI，调 `g_curve_speed_pid`）；<br>- `Launch Spd`（起步速度PI，独立成页，调 `g_launch_speed_pid`）。<br>注释掉 `NoSStart`/`NoSEnd` 菜单项及 `s_curve_tune_page`。 |
+| Flash 存储 | `flash.c` | 升级 Flash 参数版本至 v18 (`0x00120000`)；复用 `buf[52..55]` 存放 `g_curve_speed_pid`，保持 Flash 布局向后兼容与完整性。 |
+
+---
+
 ### 2026-08-18 | 强制弯道区间添加蜂鸣器进出提示
 
 | 改动 | 文件 | 详情 |

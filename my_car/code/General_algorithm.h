@@ -32,7 +32,9 @@ void LongestWhiteColumnSearch(const uint8 *image,
                               uint8 *left_found,
                               uint8 *right_found,
                               int16 *left_max_count,
-                              int16 *right_max_count);
+                              int16 *right_max_count,
+                              int16 *left_max_col,
+                              int16 *right_max_col);
 
 
 #endif /* CODE_GENERAL_ALGORITHM_H_ */

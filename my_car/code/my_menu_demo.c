@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x000Au      // v10: 新增起步低速区速度PI字段，旧版存档（v9）不再载入
+#define SD_PROFILE_VERSION  0x000Cu      // v12: 新增环岛独立转向PD与速度PI字段，旧版存档（v11）不再载入
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
@@ -98,6 +98,15 @@ typedef struct
     float no_s_end;            // S弯道可用窗口结束时刻（秒）；start=0且end=0关闭S弯识别
     float force_curve_start;   // 强制弯道区间开始时刻（秒，0,0=关闭）
     float force_curve_end;     // 强制弯道区间结束时刻（秒），区间内全按弯道处理
+    int16 roundabout_cruise;   // 环岛巡航速度（默认与弯道一致，可独立调节）
+    int16 reserved2;           // 4字节对齐
+    float roundabout_kp;       // 环岛转向 Kp
+    float roundabout_kd;       // 环岛转向 Kd
+    float roundabout_max_out;  // 环岛转向最大输出
+    float roundabout_speed_kp; // 环岛速度 Kp
+    float roundabout_speed_ki; // 环岛速度 Ki
+    float roundabout_speed_max_iout; // 环岛速度最大积分
+    float roundabout_speed_max_out;  // 环岛速度最大输出
 } SDProfilePayload;
 
 _Static_assert(SD_PROFILE_HEADER_SIZE + sizeof(SDProfilePayload) <= SD_BLOCK_SIZE,
@@ -112,8 +121,12 @@ struct page long_straight_tune_page = {0};
 struct page short_tune_page = {0};
 struct page curve_tune_page = {0};
 struct page brake_tune_page = {0};
+struct page roundabout_tune_page = {0};
 struct page s_curve_tune_page = {0};
 struct page speed_pid_page = {0};
+struct page curve_speed_pid_page = {0};
+struct page roundabout_speed_pid_page = {0};
+struct page launch_speed_pid_page = {0};
 struct page data_page    = {0};
 struct page auto_run_page = {0};
 struct page sd_card_page = {0};
@@ -204,6 +217,14 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(!sd_profile_float_valid(p->no_s_end, 0.0f, 25.0f)) return 0;
     if(!sd_profile_float_valid(p->force_curve_start, 0.0f, 25.0f)) return 0;
     if(!sd_profile_float_valid(p->force_curve_end, 0.0f, 25.0f)) return 0;
+    if(p->roundabout_cruise < -3000 || p->roundabout_cruise > 10000) return 0;
+    if(!sd_profile_float_valid(p->roundabout_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->roundabout_kd, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->roundabout_max_out, 0.0f, 10000.0f)) return 0;
+    if(!sd_profile_float_valid(p->roundabout_speed_kp, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->roundabout_speed_ki, 0.0f, 500.0f)
+       || !sd_profile_float_valid(p->roundabout_speed_max_iout, 0.0f, 10000.0f)
+       || !sd_profile_float_valid(p->roundabout_speed_max_out, 0.0f, 10000.0f)) return 0;
     return 1;
 }
 
@@ -235,23 +256,23 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->brake_kd = g_brake_steer_pid.fKd;
     p->brake_max_out = g_brake_steer_pid.fMax_Out;
     p->s_curve_cruise = g_mc_s_curve_cruise_speed;
-    p->s_curve_kp = g_s_curve_steer_pid.fKp;
-    p->s_curve_kd = g_s_curve_steer_pid.fKd;
-    p->s_curve_max_out = g_s_curve_steer_pid.fMax_Out;
+    p->s_curve_kp = 0.0f;
+    p->s_curve_kd = 0.0f;
+    p->s_curve_max_out = 0.0f;
     p->long_straight_cruise = g_mc_long_straight_cruise_speed;
     p->long_kp = g_long_steer_pid.fKp;
     p->long_kd = g_long_steer_pid.fKd;
     p->long_max_out = g_long_steer_pid.fMax_Out;
     p->launch_speed = g_mc_launch_speed;
     p->launch_seconds = g_mc_launch_seconds;
-    p->left_speed_kp = g_left_speed_pid.fKp;
-    p->left_speed_ki = g_left_speed_pid.fKi;
-    p->left_speed_max_iout = g_left_speed_pid.fMax_Iout;
-    p->left_speed_max_out = g_left_speed_pid.fMax_Out;
-    p->right_speed_kp = g_right_speed_pid.fKp;
-    p->right_speed_ki = g_right_speed_pid.fKi;
-    p->right_speed_max_iout = g_right_speed_pid.fMax_Iout;
-    p->right_speed_max_out = g_right_speed_pid.fMax_Out;
+    p->left_speed_kp = g_speed_pid.fKp;
+    p->left_speed_ki = g_speed_pid.fKi;
+    p->left_speed_max_iout = g_speed_pid.fMax_Iout;
+    p->left_speed_max_out = g_speed_pid.fMax_Out;
+    p->right_speed_kp = g_curve_speed_pid.fKp;
+    p->right_speed_ki = g_curve_speed_pid.fKi;
+    p->right_speed_max_iout = g_curve_speed_pid.fMax_Iout;
+    p->right_speed_max_out = g_curve_speed_pid.fMax_Out;
     p->launch_speed_kp = g_launch_speed_pid.fKp;
     p->launch_speed_ki = g_launch_speed_pid.fKi;
     p->launch_speed_max_iout = g_launch_speed_pid.fMax_Iout;
@@ -260,6 +281,14 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->no_s_end = g_mc_no_s_end;
     p->force_curve_start = g_mc_force_curve_start;
     p->force_curve_end = g_mc_force_curve_end;
+    p->roundabout_cruise = g_mc_roundabout_cruise_speed;
+    p->roundabout_kp = g_roundabout_steer_pid.fKp;
+    p->roundabout_kd = g_roundabout_steer_pid.fKd;
+    p->roundabout_max_out = g_roundabout_steer_pid.fMax_Out;
+    p->roundabout_speed_kp = g_roundabout_speed_pid.fKp;
+    p->roundabout_speed_ki = g_roundabout_speed_pid.fKi;
+    p->roundabout_speed_max_iout = g_roundabout_speed_pid.fMax_Iout;
+    p->roundabout_speed_max_out = g_roundabout_speed_pid.fMax_Out;
 }
 
 static void sd_profile_apply(const SDProfilePayload *p)
@@ -290,23 +319,23 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_brake_steer_pid.fKd = p->brake_kd;
     g_brake_steer_pid.fMax_Out = p->brake_max_out;
     g_mc_s_curve_cruise_speed = p->s_curve_cruise;
-    g_s_curve_steer_pid.fKp = p->s_curve_kp;
-    g_s_curve_steer_pid.fKd = p->s_curve_kd;
-    g_s_curve_steer_pid.fMax_Out = p->s_curve_max_out;
+    // g_s_curve_steer_pid.fKp = p->s_curve_kp;
+    // g_s_curve_steer_pid.fKd = p->s_curve_kd;
+    // g_s_curve_steer_pid.fMax_Out = p->s_curve_max_out;
     g_mc_long_straight_cruise_speed = p->long_straight_cruise;
     g_long_steer_pid.fKp = p->long_kp;
     g_long_steer_pid.fKd = p->long_kd;
     g_long_steer_pid.fMax_Out = p->long_max_out;
     g_mc_launch_speed = p->launch_speed;
     g_mc_launch_seconds = p->launch_seconds;
-    g_left_speed_pid.fKp = p->left_speed_kp;
-    g_left_speed_pid.fKi = p->left_speed_ki;
-    g_left_speed_pid.fMax_Iout = p->left_speed_max_iout;
-    g_left_speed_pid.fMax_Out = p->left_speed_max_out;
-    g_right_speed_pid.fKp = p->right_speed_kp;
-    g_right_speed_pid.fKi = p->right_speed_ki;
-    g_right_speed_pid.fMax_Iout = p->right_speed_max_iout;
-    g_right_speed_pid.fMax_Out = p->right_speed_max_out;
+    g_speed_pid.fKp = p->left_speed_kp;
+    g_speed_pid.fKi = p->left_speed_ki;
+    g_speed_pid.fMax_Iout = p->left_speed_max_iout;
+    g_speed_pid.fMax_Out = p->left_speed_max_out;
+    g_curve_speed_pid.fKp = p->right_speed_kp;
+    g_curve_speed_pid.fKi = p->right_speed_ki;
+    g_curve_speed_pid.fMax_Iout = p->right_speed_max_iout;
+    g_curve_speed_pid.fMax_Out = p->right_speed_max_out;
     g_launch_speed_pid.fKp = p->launch_speed_kp;
     g_launch_speed_pid.fKi = p->launch_speed_ki;
     g_launch_speed_pid.fMax_Iout = p->launch_speed_max_iout;
@@ -315,6 +344,14 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_no_s_end = p->no_s_end;
     g_mc_force_curve_start = p->force_curve_start;
     g_mc_force_curve_end = p->force_curve_end;
+    g_mc_roundabout_cruise_speed = p->roundabout_cruise;
+    g_roundabout_steer_pid.fKp = p->roundabout_kp;
+    g_roundabout_steer_pid.fKd = p->roundabout_kd;
+    g_roundabout_steer_pid.fMax_Out = p->roundabout_max_out;
+    g_roundabout_speed_pid.fKp = p->roundabout_speed_kp;
+    g_roundabout_speed_pid.fKi = p->roundabout_speed_ki;
+    g_roundabout_speed_pid.fMax_Iout = p->roundabout_speed_max_iout;
+    g_roundabout_speed_pid.fMax_Out = p->roundabout_speed_max_out;
     MotionControl_ApplyParams();                                                // 同步算法内部值和OLED变量
 }
 
@@ -613,6 +650,21 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
         uart_printf(UART_3, "force_curve_start=%s\r\n", tmp);
         fmt_float2(tmp, loaded.force_curve_end);
         uart_printf(UART_3, "force_curve_end=%s\r\n", tmp);
+        uart_printf(UART_3, "roundabout_cruise=%d\r\n", loaded.roundabout_cruise);
+        fmt_float2(tmp, loaded.roundabout_kp);
+        uart_printf(UART_3, "roundabout_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_kd);
+        uart_printf(UART_3, "roundabout_kd=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_max_out);
+        uart_printf(UART_3, "roundabout_max_out=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_speed_kp);
+        uart_printf(UART_3, "roundabout_speed_kp=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_speed_ki);
+        uart_printf(UART_3, "roundabout_speed_ki=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_speed_max_iout);
+        uart_printf(UART_3, "roundabout_speed_max_iout=%s\r\n", tmp);
+        fmt_float2(tmp, loaded.roundabout_speed_max_out);
+        uart_printf(UART_3, "roundabout_speed_max_out=%s\r\n", tmp);
         uart_printf(UART_3, "===END===\r\n");
         ok = 1;
     }
@@ -674,7 +726,13 @@ void data_page_update(void)
     disp_encoder_left_speed = status.encoder_left_speed;
     disp_encoder_right_speed = status.encoder_right_speed;
     disp_lock_row = status.lock_row;
-    if (status.cross_active)
+    if (status.roundabout_state > 0)
+    {
+        snprintf(disp_road, sizeof(disp_road), "RND%d%c",
+                 (int)status.roundabout_state,
+                 (status.roundabout_side == 1) ? 'L' : ((status.roundabout_side == 2) ? 'R' : ' '));
+    }
+    else if (status.cross_active)
         strcpy(disp_road, "CROSS ");
     else if (status.road_type == MC_ROAD_S_CURVE)
         strcpy(disp_road, "SCURV ");
@@ -748,18 +806,25 @@ void menu_dynamic_page_update(void)
 // 所有 OLED 参数共用一个入口：统一限幅并同步到 MotionControl 内部。
 static void motion_params_changed(void) { MotionControl_ApplyParams(); }
 
-// 速度PI统一调节：OLED 只绑一套参数（以左轮为主），调节后同步到右轮两个PID，
-// 保证左右速度环参数一致（偏差反馈各不相同，但 P/I 参数应相同）。
+// 常规/直道速度PI调节：调节参数源 g_speed_pid
 static void speed_pid_changed(void)
 {
-    g_right_speed_pid.fKp       = g_left_speed_pid.fKp;
-    g_right_speed_pid.fKi       = g_left_speed_pid.fKi;
-    g_right_speed_pid.fMax_Iout = g_left_speed_pid.fMax_Iout;
-    g_right_speed_pid.fMax_Out  = g_left_speed_pid.fMax_Out;
     MotionControl_ApplyParams();
 }
 
-// 起步低速区速度PI：只调参数源 g_launch_speed_pid，左右两个运行实例由 ApplyParams 共享这套参数。
+// 弯道速度PI调节：调节参数源 g_curve_speed_pid
+static void curve_speed_pid_changed(void)
+{
+    MotionControl_ApplyParams();
+}
+
+// 环岛速度PI调节：调节参数源 g_roundabout_speed_pid
+static void roundabout_speed_pid_changed(void)
+{
+    MotionControl_ApplyParams();
+}
+
+// 起步速度PI调节：调节参数源 g_launch_speed_pid
 static void launch_pid_changed(void)
 {
     MotionControl_ApplyParams();
@@ -1084,10 +1149,11 @@ void menu_demo_init(void)
     add_value(&speed_page, "LaunchSpeed", &g_mc_launch_speed, 100, motion_params_changed);
     add_value_float_format(&speed_page, "LaunchTime", &g_mc_launch_seconds,
                            0.05f, 1, 2, motion_params_changed);
-    add_value_float_format(&speed_page, "NoSStart", &g_mc_no_s_start,
-                           0.1f, 2, 1, motion_params_changed);
-    add_value_float_format(&speed_page, "NoSEnd", &g_mc_no_s_end,
-                           0.1f, 2, 1, motion_params_changed);
+    // 目前不使用S弯道：NoSStart / NoSEnd 不再挂载到 Speed 菜单
+    // add_value_float_format(&speed_page, "NoSStart", &g_mc_no_s_start,
+    //                        0.1f, 2, 1, motion_params_changed);
+    // add_value_float_format(&speed_page, "NoSEnd", &g_mc_no_s_end,
+    //                        0.1f, 2, 1, motion_params_changed);
     add_value_float_format(&speed_page, "CrvStart", &g_mc_force_curve_start,
                            0.1f, 2, 1, motion_params_changed);
     add_value_float_format(&speed_page, "CrvEnd", &g_mc_force_curve_end,
@@ -1100,9 +1166,13 @@ void menu_demo_init(void)
     add_subpage(&drive_tune_page, " Brake", &brake_tune_page);
     add_subpage(&drive_tune_page, " Short", &short_tune_page);
     add_subpage(&drive_tune_page, " Curve", &curve_tune_page);
+    add_subpage(&drive_tune_page, " Roundabout", &roundabout_tune_page);
     // 目前不使用S弯道：S-Curve 调参页不再挂载到 Drive Tune 菜单
     // add_subpage(&drive_tune_page, " S-Curve", &s_curve_tune_page);
     add_subpage(&drive_tune_page, " Speed PID", &speed_pid_page);
+    add_subpage(&drive_tune_page, " Curve Spd", &curve_speed_pid_page);
+    add_subpage(&drive_tune_page, " Rnd Spd", &roundabout_speed_pid_page);
+    add_subpage(&drive_tune_page, " Launch Spd", &launch_speed_pid_page);
     add_value(&drive_tune_page, "CurveRow", &g_mc_curve_row_threshold, 1, motion_params_changed);
     add_value(&drive_tune_page, "ShortRow", &g_mc_short_row_threshold, 1, motion_params_changed);
     add_value(&drive_tune_page, "GyroKd",
@@ -1174,7 +1244,8 @@ void menu_demo_init(void)
                            &g_brake_steer_pid.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
 
-    // ---- S弯道参数页：Cruise + 完整PD（共5项，默认复用弯道，可独立调节） ----
+    // ---- S弯道参数页：当前不使用，已注释 ----
+    /*
     add_value(&s_curve_tune_page, "Cruise",
               &g_mc_s_curve_cruise_speed, 5, motion_params_changed);
     add_value_float_format(&s_curve_tune_page, "Kp",
@@ -1186,24 +1257,59 @@ void menu_demo_init(void)
     add_value_float_format(&s_curve_tune_page, "MaxOut",
                            &g_s_curve_steer_pid.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
+    */
 
-    // ---- 统一速度PI参数页：只调一套，同步映射到左右两个速度环PID ----
-    add_value_float_format(&speed_pid_page, "Kp", &g_left_speed_pid.fKp,
+    // ---- 常规/直道速度PI参数页：调节参数源 g_speed_pid ----
+    add_value_float_format(&speed_pid_page, "Kp", &g_speed_pid.fKp,
                            1.0f, 3, 0, speed_pid_changed);
-    add_value_float_format(&speed_pid_page, "Ki", &g_left_speed_pid.fKi,
+    add_value_float_format(&speed_pid_page, "Ki", &g_speed_pid.fKi,
                            0.1f, 3, 1, speed_pid_changed);
-    add_value_float_format(&speed_pid_page, "MaxI", &g_left_speed_pid.fMax_Iout,
+    add_value_float_format(&speed_pid_page, "MaxI", &g_speed_pid.fMax_Iout,
                            100.0f, 5, 0, speed_pid_changed);
-    add_value_float_format(&speed_pid_page, "MaxOut", &g_left_speed_pid.fMax_Out,
+    add_value_float_format(&speed_pid_page, "MaxOut", &g_speed_pid.fMax_Out,
                            100.0f, 5, 0, speed_pid_changed);
-    // ---- 起步低速区速度PI（0~150低速区间使用，调节参数源 g_launch_speed_pid）----
-    add_value_float_format(&speed_pid_page, "LaKp", &g_launch_speed_pid.fKp,
-                           0.05f, 2, 2, launch_pid_changed);
-    add_value_float_format(&speed_pid_page, "LaKi", &g_launch_speed_pid.fKi,
-                           0.01f, 2, 2, launch_pid_changed);
-    add_value_float_format(&speed_pid_page, "LaMaxI", &g_launch_speed_pid.fMax_Iout,
+
+    // ---- 弯道专属速度PI参数页：形式二独立子页，调节参数源 g_curve_speed_pid ----
+    add_value_float_format(&curve_speed_pid_page, "Kp", &g_curve_speed_pid.fKp,
+                           1.0f, 3, 0, curve_speed_pid_changed);
+    add_value_float_format(&curve_speed_pid_page, "Ki", &g_curve_speed_pid.fKi,
+                           0.1f, 3, 1, curve_speed_pid_changed);
+    add_value_float_format(&curve_speed_pid_page, "MaxI", &g_curve_speed_pid.fMax_Iout,
+                           100.0f, 5, 0, curve_speed_pid_changed);
+    add_value_float_format(&curve_speed_pid_page, "MaxOut", &g_curve_speed_pid.fMax_Out,
+                           100.0f, 5, 0, curve_speed_pid_changed);
+
+    // ---- 环岛参数页：Cruise + 完整PD ----
+    add_value(&roundabout_tune_page, "Cruise",
+              &g_mc_roundabout_cruise_speed, 5, motion_params_changed);
+    add_value_float_format(&roundabout_tune_page, "Kp",
+                           &g_roundabout_steer_pid.fKp,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&roundabout_tune_page, "Kd",
+                           &g_roundabout_steer_pid.fKd,
+                           0.5f, 3, 1, motion_params_changed);
+    add_value_float_format(&roundabout_tune_page, "MaxOut",
+                           &g_roundabout_steer_pid.fMax_Out,
+                           100.0f, 5, 1, motion_params_changed);
+
+    // ---- 环岛专属速度PI参数页：形式二独立子页，调节参数源 g_roundabout_speed_pid ----
+    add_value_float_format(&roundabout_speed_pid_page, "Kp", &g_roundabout_speed_pid.fKp,
+                           1.0f, 3, 0, roundabout_speed_pid_changed);
+    add_value_float_format(&roundabout_speed_pid_page, "Ki", &g_roundabout_speed_pid.fKi,
+                           0.1f, 3, 1, roundabout_speed_pid_changed);
+    add_value_float_format(&roundabout_speed_pid_page, "MaxI", &g_roundabout_speed_pid.fMax_Iout,
+                           100.0f, 5, 0, roundabout_speed_pid_changed);
+    add_value_float_format(&roundabout_speed_pid_page, "MaxOut", &g_roundabout_speed_pid.fMax_Out,
+                           100.0f, 5, 0, roundabout_speed_pid_changed);
+
+    // ---- 起步速度PI参数页：形式二独立子页，调节参数源 g_launch_speed_pid ----
+    add_value_float_format(&launch_speed_pid_page, "Kp", &g_launch_speed_pid.fKp,
+                           1.0f, 3, 0, launch_pid_changed);
+    add_value_float_format(&launch_speed_pid_page, "Ki", &g_launch_speed_pid.fKi,
+                           0.1f, 3, 1, launch_pid_changed);
+    add_value_float_format(&launch_speed_pid_page, "MaxI", &g_launch_speed_pid.fMax_Iout,
                            100.0f, 5, 0, launch_pid_changed);
-    add_value_float_format(&speed_pid_page, "LaMaxOut", &g_launch_speed_pid.fMax_Out,
+    add_value_float_format(&launch_speed_pid_page, "MaxOut", &g_launch_speed_pid.fMax_Out,
                            100.0f, 5, 0, launch_pid_changed);
 
     // ---- 自动巡线页 ----

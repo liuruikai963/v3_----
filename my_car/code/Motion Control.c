@@ -24,6 +24,7 @@
 #include "Scene_optimization_algorithm.h"
 #include "sd_record.h"
 #include "my_buzzer.h"
+#include "roundabout.h"
 
 // ─────────── 模块内部运行参数 ───────────
 // 这些参数在 config.c / config.h 中有同名全局变量（加 g_mc_ 前缀）。
@@ -73,15 +74,10 @@ static uint8 mc_s_window_enabled(void)
         && g_mc_no_s_end > g_mc_no_s_start;
 }
 
-// 当前运行时刻是否处于 S 弯可用窗口内（非 Auto Run 如 MONITOR 监视：始终识别S弯）
+// 当前运行时刻是否处于 S 弯可用窗口内（当前不使用S弯道，始终返回0，防止误屏蔽十字补线）
 static uint8 mc_s_window_in(void)
 {
-    int32 start_tick, end_tick;
-    if(g_mode != MC_MODE_AUTO_RUN) return 1;
-    if(!mc_s_window_enabled()) return 0;
-    start_tick = (int32)(g_mc_no_s_start * 200.0f);
-    end_tick   = (int32)(g_mc_no_s_end * 200.0f);
-    return (g_run_ticks >= start_tick && g_run_ticks < end_tick);
+    return 0;
 }
 
 // ─── 强制弯道区间：区间内全按弯道处理（优先于S弯识别与道路分类）───
@@ -110,6 +106,8 @@ uint8 g_boundary_left[MC_IMAGE_H];     // 1=该行左边界由真实白→黑跳
 uint8 g_boundary_right[MC_IMAGE_H];    // 1=该行右边界由真实白→黑跳变找到
 int16 g_left_max_white_count;          // 左最长白列长度（供十字拐点限制搜索）
 int16 g_right_max_white_count;         // 右最长白列长度
+int16 g_left_max_col;                  // 左最长白列列号（供环岛归线）
+int16 g_right_max_col;                 // 右最长白列列号
 
 // ─────────── 内部状态变量 ───────────
 static int16   g_deviation;            // 偏差一阶低通滤波后的输出值
@@ -142,11 +140,28 @@ static int16 g_encoder_right_speed;
 static int16 g_motor_test_left_speed;
 static int16 g_motor_test_right_speed;
 
-// 起步低速区速度PI实例（左右各一，参数共享 g_launch_speed_pid）
-static tagPID_T g_launch_left_pid;
-static tagPID_T g_launch_right_pid;
-static uint8 g_left_was_low = 0;    // 左轮上一帧是否处于低速区（用于切换清积分）
-static uint8 g_right_was_low = 0;   // 右轮上一帧是否处于低速区
+// 左右轮实际运行速度PI实例（独立误差与积分历史，参数从 g_speed_pid / g_curve_speed_pid / g_launch_speed_pid 动态平滑匹配）
+static tagPID_T g_left_speed_pid;
+static tagPID_T g_right_speed_pid;
+
+/*
+ * 动态获取当前工况下的速度PI参数源（起步低速区 0~200 / 环岛 / 弯道 / 直道）
+ * 实测速度绝对值 < 200 时使用起步专属PI（限制输出防止翘头）；超过200切回各工况PI。
+ */
+static tagPID_T *mc_active_speed_param(int16 encoder_speed) {
+    // 环岛与弯道工况优先使用各自专属速度PI
+    if (g_road_type == MC_ROAD_ROUNDABOUT) {
+        return &g_roundabout_speed_pid;
+    }
+    if (g_road_type == MC_ROAD_CURVE) {
+        return &g_curve_speed_pid;
+    }
+    // 直道与常规工况：起步低速区（|speed| < 200）使用起步速度PI，抑制静止起步翘头
+    if (encoder_speed > -200 && encoder_speed < 200) {
+        return &g_launch_speed_pid;
+    }
+    return &g_speed_pid;
+}
 
 // 电机输出与速度环缓存
 static int16 g_motor_left;   // 左轮最终PWM（限幅后，供Data页/记录显示）
@@ -179,7 +194,8 @@ static float abs_float(float value) {
 }
 
 static tagPID_T *mc_active_pd(void) {
-    if (g_road_type == MC_ROAD_S_CURVE) return &g_s_curve_steer_pid;
+    if (g_road_type == MC_ROAD_ROUNDABOUT) return &g_roundabout_steer_pid;
+    // if (g_road_type == MC_ROAD_S_CURVE) return &g_s_curve_steer_pid;
     if (g_road_type == MC_ROAD_CURVE) return &g_curve_steer_pid;
     if (g_road_type == MC_ROAD_BIG_BRAKE) return &g_brake_steer_pid;
     if (g_road_type == MC_ROAD_SMALL_BRAKE) return &g_short_steer_pid;
@@ -192,8 +208,9 @@ static void mc_clear_all_pd(void) {
     PID_Clear(&g_long_steer_pid);
     PID_Clear(&g_short_steer_pid);
     PID_Clear(&g_curve_steer_pid);
+    PID_Clear(&g_roundabout_steer_pid);
     PID_Clear(&g_brake_steer_pid);
-    PID_Clear(&g_s_curve_steer_pid);
+    // PID_Clear(&g_s_curve_steer_pid);
     g_pd_output = 0.0f;
 }
 
@@ -357,6 +374,13 @@ static void mc_update_road_by_auxiliary_lines(void)
     s_curve_forced = 0;
 #endif
 
+    // ── 环岛激活：最高优先级锁定环岛道路（使用专用巡航与弯道PD）──
+    if(Roundabout_IsActive()) {
+        mc_force_road_type(MC_ROAD_ROUNDABOUT);
+        g_straight_frame_count = 0;
+        return;
+    }
+
     // ── 强制弯道区间：区间内全按弯道处理（优先于S弯识别与道路分类）──
     //    清空直道帧计数与S历史，避免进出区间时残留状态引发误判。
     if(mc_force_curve_in()) {
@@ -484,25 +508,38 @@ static void mc_image_process(void) {
                              g_center_line,
                              g_boundary_left, g_boundary_right,
                              &g_left_max_white_count,
-                             &g_right_max_white_count);
+                             &g_right_max_white_count,
+                             &g_left_max_col,
+                             &g_right_max_col);
 
     // 摄像头物理旋转180°，数组左右与小车实际左右相反。
     // 搜线函数 LongestWhiteColumnSearch 已在内部直接按小车视角输出，
     // 无需再交换：g_left_edge=小车左(数组大列号侧)、g_right_edge=小车右(数组小列号侧)。
 
-    // 4) 斜入十字整帧处理（内部按顺序执行判型→通用拐点→交换找拐点→有效性→合并；
-    //    无斜入/无效时回退普通十字）+ 十字补线（数据修复层）。
-    //    S弯可用窗口内禁止十字补线：跳过十字检测与补线，本帧按普通道路归线，
-    //    保证窗口内S弯识别不被十字误判干扰。
-    if (mc_s_window_in()) {
+    // 4) 环岛识别与补线（执行在十字检测之前）
+    Roundabout_Process(&g_processed_image[0][0],
+                       MC_IMAGE_W, MC_IMAGE_H,
+                       g_otsu_threshold,
+                       g_left_edge, g_right_edge,
+                       g_center_line,
+                       g_boundary_left, g_boundary_right,
+                       g_left_max_white_count,
+                       g_right_max_white_count,
+                       g_left_max_col,
+                       g_right_max_col);
+
+    // 环岛激活时禁止十字补线与普通归线；非环岛时按原流程处理
+    if (Roundabout_IsActive()) {
+        cross_repaired = 0;
+    } else if (mc_s_window_in()) {
         cross_repaired = 0;
     } else {
         DiagonalCrossRepair();
         cross_repaired = CrossLineRepair();
     }
 
-    // 非十字帧：普通弯道归线（十字帧已补线，跳过）
-    if (!cross_repaired) {
+    // 非环岛且非十字帧：普通弯道归线（十字/环岛帧已补线，跳过）
+    if (!Roundabout_IsActive() && !cross_repaired) {
         BoundaryReturnLineRepair();
     }
 
@@ -606,8 +643,11 @@ static void mc_steering_control(void) {
     float left, right;          // 三路并联叠加后的最终 PWM（浮点）
 
     //基准速度分配
-    if (g_road_type == MC_ROAD_S_CURVE)
-        base_speed = g_s_curve_cruise_speed;
+    // if (g_road_type == MC_ROAD_S_CURVE)
+    //     base_speed = g_s_curve_cruise_speed;
+    // else
+    if (g_road_type == MC_ROAD_ROUNDABOUT)
+        base_speed = g_mc_roundabout_cruise_speed;
     else if (g_road_type == MC_ROAD_CURVE)
         base_speed = g_curve_cruise_speed;
     else if (g_road_type == MC_ROAD_BIG_BRAKE)
@@ -643,43 +683,51 @@ static void mc_steering_control(void) {
         motor_stop_all();
         return;
     }
-    //起步加速
+    //起步加速（方案A：开环固定PWM弹射起步，不经过速度PI计算）
     if (g_launch_active) {
         if (g_launch_ticks_left <= 0) {
             g_launch_active = 0;
+            // 弹射起步结束，清空速度PID状态，由闭环平稳接管
+            PID_Clear(&g_left_speed_pid);
+            PID_Clear(&g_right_speed_pid);
         } else {
             g_launch_ticks_left--;
-            base_speed = g_launch_speed;
         }
     }
-    //基准速度限位
-    base_speed = clamp_i16(base_speed, -6000, MC_MOTOR_LIMIT);
-    g_target_speed_left  = base_speed;
-    g_target_speed_right = base_speed;
 
-    //速度环（PI）：输入为按道路选的基准速度 base_speed，反馈为实际编码器速度。
-    //起步低速区（实测速度 |speed|<=150）用起步PI，抑制起步翘头；超过切回正常PI。
-    //切换处 Clear 目标实例，避免积分/输出跳变（低速→高速 清正常PI，高速→低速 清起步PI）。
-    if (g_encoder_left_speed > -150 && g_encoder_left_speed < 150) {
-        PID_Clear(&g_left_speed_pid);
-        g_left_was_low = 1;
-    } else if (g_left_was_low) {
-        PID_Clear(&g_launch_left_pid);
-        g_left_was_low = 0;
+    if (g_launch_active) {
+        // ── 方案A：开环固定PWM弹射起步，跳过速度PI，直接输出固定推力 ──
+        left_pi_out  = (float)g_launch_speed;
+        right_pi_out = (float)g_launch_speed;
+        g_speed_pi_left  = left_pi_out;
+        g_speed_pi_right = right_pi_out;
+        g_target_speed_left  = 0;
+        g_target_speed_right = 0;
+    } else {
+        // ── 正常闭环速度控制（输入为道路基准速度，反馈为编码器实际速度） ──
+        base_speed = clamp_i16(base_speed, -6000, MC_MOTOR_LIMIT);
+        g_target_speed_left  = base_speed;
+        g_target_speed_right = base_speed;
+
+        tagPID_T *left_sp = mc_active_speed_param(g_encoder_left_speed);
+        g_left_speed_pid.fKp       = left_sp->fKp;
+        g_left_speed_pid.fKi       = left_sp->fKi;
+        g_left_speed_pid.fMax_Iout = left_sp->fMax_Iout;
+        g_left_speed_pid.fMax_Out  = left_sp->fMax_Out;
+
+        tagPID_T *right_sp = mc_active_speed_param(g_encoder_right_speed);
+        g_right_speed_pid.fKp       = right_sp->fKp;
+        g_right_speed_pid.fKi       = right_sp->fKi;
+        g_right_speed_pid.fMax_Iout = right_sp->fMax_Iout;
+        g_right_speed_pid.fMax_Out  = right_sp->fMax_Out;
+
+        left_pi_out  = (float)PID_Location_Calculate(&g_left_speed_pid,
+                                                     (float)g_encoder_left_speed, (float)base_speed);
+        right_pi_out = (float)PID_Location_Calculate(&g_right_speed_pid,
+                                                     (float)g_encoder_right_speed, (float)base_speed);
+        g_speed_pi_left  = left_pi_out;
+        g_speed_pi_right = right_pi_out;
     }
-    if (g_encoder_right_speed > -150 && g_encoder_right_speed < 150) {
-        PID_Clear(&g_right_speed_pid);
-        g_right_was_low = 1;
-    } else if (g_right_was_low) {
-        PID_Clear(&g_launch_right_pid);
-        g_right_was_low = 0;
-    }
-    left_pi_out  = (float)PID_Location_Calculate(g_left_was_low  ? &g_launch_left_pid  : &g_left_speed_pid,
-                                             (float)g_encoder_left_speed, (float)base_speed);
-    right_pi_out = (float)PID_Location_Calculate(g_right_was_low ? &g_launch_right_pid : &g_right_speed_pid,
-                                             (float)g_encoder_right_speed, (float)base_speed);
-    g_speed_pi_left  = left_pi_out;
-    g_speed_pi_right = right_pi_out;
 
     //三路并联：转向 pd + 陀螺仪阻尼叠加在速度环输出两侧（左+偏转、右-偏转）
     left  = clamp_float(left_pi_out + g_pd_output + g_gyro_output,
@@ -755,16 +803,14 @@ void MotionControl_Init(void) {
     PID_Update(&g_straight_steer_pid, &(PIDInitStruct){g_straight_steer_pid.fKp, 0.0f, g_straight_steer_pid.fKd, 0.0f, g_straight_steer_pid.fMax_Out});
     PID_Update(&g_long_steer_pid, &(PIDInitStruct){g_long_steer_pid.fKp, 0.0f, g_long_steer_pid.fKd, 0.0f, g_long_steer_pid.fMax_Out});
     PID_Update(&g_curve_steer_pid, &(PIDInitStruct){g_curve_steer_pid.fKp, 0.0f, g_curve_steer_pid.fKd, 0.0f, g_curve_steer_pid.fMax_Out});
+    PID_Update(&g_roundabout_steer_pid, &(PIDInitStruct){g_roundabout_steer_pid.fKp, 0.0f, g_roundabout_steer_pid.fKd, 0.0f, g_roundabout_steer_pid.fMax_Out});
     PID_Update(&g_brake_steer_pid, &(PIDInitStruct){g_brake_steer_pid.fKp, 0.0f, g_brake_steer_pid.fKd, 0.0f, g_brake_steer_pid.fMax_Out});
-    PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
-    PID_Update(&g_left_speed_pid, &(PIDInitStruct){g_left_speed_pid.fKp, g_left_speed_pid.fKi, 0.0f, g_left_speed_pid.fMax_Iout, g_left_speed_pid.fMax_Out});
-    PID_Update(&g_right_speed_pid, &(PIDInitStruct){g_right_speed_pid.fKp, g_right_speed_pid.fKi, 0.0f, g_right_speed_pid.fMax_Iout, g_right_speed_pid.fMax_Out});
+    // PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
+    PID_Update(&g_left_speed_pid, &(PIDInitStruct){g_speed_pid.fKp, g_speed_pid.fKi, 0.0f, g_speed_pid.fMax_Iout, g_speed_pid.fMax_Out});
+    PID_Update(&g_right_speed_pid, &(PIDInitStruct){g_speed_pid.fKp, g_speed_pid.fKi, 0.0f, g_speed_pid.fMax_Iout, g_speed_pid.fMax_Out});
     mc_clear_all_pd();
     PID_Clear(&g_left_speed_pid);
     PID_Clear(&g_right_speed_pid);
-    // 起步低速区速度PI实例初始化（共享 g_launch_speed_pid 参数）
-    PID_Update(&g_launch_left_pid, &(PIDInitStruct){g_launch_speed_pid.fKp, g_launch_speed_pid.fKi, 0.0f, g_launch_speed_pid.fMax_Iout, g_launch_speed_pid.fMax_Out});
-    PID_Update(&g_launch_right_pid, &(PIDInitStruct){g_launch_speed_pid.fKp, g_launch_speed_pid.fKi, 0.0f, g_launch_speed_pid.fMax_Iout, g_launch_speed_pid.fMax_Out});
 
     // ── 边界/中线默认居中 ──
     for (int16 i = 0; i < MC_IMAGE_H; i++) {
@@ -869,7 +915,8 @@ void MotionControl_ControlTick(void) {
     if (g_mode == MC_MODE_AUTO_RUN && g_auto_run_ticks_left > 0) {
         g_auto_run_ticks_left--;                           // 每滴答减 1
         g_run_ticks++;                                     // Auto Run 运行滴答累加（含发车等待）
-        // S弯可用窗口边沿提示：进入窗口（解除禁用）与退出窗口各响一次
+        // S弯可用窗口边沿提示（当前不使用S弯道，已注释）
+        /*
         uint8 in_window = mc_s_window_in();
         if(in_window && !g_s_window_active) {
             g_s_window_active = 1;
@@ -878,6 +925,7 @@ void MotionControl_ControlTick(void) {
             g_s_window_active = 0;
             buzzer_beep_ms(250);
         }
+        */
         // 强制弯道区间边沿提示：进入与退出区间各响一次
         uint8 in_force = mc_force_curve_in();
         if(in_force && !g_force_curve_active) {
@@ -1028,6 +1076,8 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
     status->auto_run_locked  = g_auto_run_locked;
     status->cross_active     = g_cross_active;
     status->diag_state       = g_diag_state;
+    status->roundabout_state = Roundabout_GetState();
+    status->roundabout_side  = Roundabout_GetSide();
 }
 
 /**
@@ -1038,6 +1088,8 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
 void MotionControl_ApplyParams(void) {
     g_mc_straight_cruise_speed = clamp_i16(
         g_mc_straight_cruise_speed, -3000, MC_MOTOR_LIMIT);
+    g_mc_roundabout_cruise_speed = clamp_i16(
+        g_mc_roundabout_cruise_speed, -3000, MC_MOTOR_LIMIT);
     g_mc_curve_cruise_speed = clamp_i16(
         g_mc_curve_cruise_speed, -3000, MC_MOTOR_LIMIT);
     g_mc_s_curve_cruise_speed = clamp_i16(
@@ -1128,6 +1180,14 @@ void MotionControl_ApplyParams(void) {
     if (g_curve_steer_pid.fMax_Out < 0.0f) g_curve_steer_pid.fMax_Out = 0.0f;
     if (g_curve_steer_pid.fMax_Out > 10000.0f) g_curve_steer_pid.fMax_Out = 10000.0f;
 
+    // 环岛转向PD参数限幅
+    if (g_roundabout_steer_pid.fKp < 0.0f) g_roundabout_steer_pid.fKp = 0.0f;
+    if (g_roundabout_steer_pid.fKp > 500.0f) g_roundabout_steer_pid.fKp = 500.0f;
+    if (g_roundabout_steer_pid.fKd < 0.0f) g_roundabout_steer_pid.fKd = 0.0f;
+    if (g_roundabout_steer_pid.fKd > 500.0f) g_roundabout_steer_pid.fKd = 500.0f;
+    if (g_roundabout_steer_pid.fMax_Out < 0.0f) g_roundabout_steer_pid.fMax_Out = 0.0f;
+    if (g_roundabout_steer_pid.fMax_Out > 10000.0f) g_roundabout_steer_pid.fMax_Out = 10000.0f;
+
     if (g_brake_steer_pid.fKp < 0.0f) g_brake_steer_pid.fKp = 0.0f;
     if (g_brake_steer_pid.fKp > 500.0f) g_brake_steer_pid.fKp = 500.0f;
     if (g_brake_steer_pid.fKd < 0.0f) g_brake_steer_pid.fKd = 0.0f;
@@ -1135,30 +1195,44 @@ void MotionControl_ApplyParams(void) {
     if (g_brake_steer_pid.fMax_Out < 0.0f) g_brake_steer_pid.fMax_Out = 0.0f;
     if (g_brake_steer_pid.fMax_Out > 10000.0f) g_brake_steer_pid.fMax_Out = 10000.0f;
 
-    if (g_s_curve_steer_pid.fKp < 0.0f) g_s_curve_steer_pid.fKp = 0.0f;
-    if (g_s_curve_steer_pid.fKp > 500.0f) g_s_curve_steer_pid.fKp = 500.0f;
-    if (g_s_curve_steer_pid.fKd < 0.0f) g_s_curve_steer_pid.fKd = 0.0f;
-    if (g_s_curve_steer_pid.fKd > 500.0f) g_s_curve_steer_pid.fKd = 500.0f;
-    if (g_s_curve_steer_pid.fMax_Out < 0.0f) g_s_curve_steer_pid.fMax_Out = 0.0f;
-    if (g_s_curve_steer_pid.fMax_Out > 10000.0f) g_s_curve_steer_pid.fMax_Out = 10000.0f;
+    // if (g_s_curve_steer_pid.fKp < 0.0f) g_s_curve_steer_pid.fKp = 0.0f;
+    // if (g_s_curve_steer_pid.fKp > 500.0f) g_s_curve_steer_pid.fKp = 500.0f;
+    // if (g_s_curve_steer_pid.fKd < 0.0f) g_s_curve_steer_pid.fKd = 0.0f;
+    // if (g_s_curve_steer_pid.fKd > 500.0f) g_s_curve_steer_pid.fKd = 500.0f;
+    // if (g_s_curve_steer_pid.fMax_Out < 0.0f) g_s_curve_steer_pid.fMax_Out = 0.0f;
+    // if (g_s_curve_steer_pid.fMax_Out > 10000.0f) g_s_curve_steer_pid.fMax_Out = 10000.0f;
 
-    if (g_left_speed_pid.fKp < 0.0f) g_left_speed_pid.fKp = 0.0f;
-    if (g_left_speed_pid.fKp > 500.0f) g_left_speed_pid.fKp = 500.0f;
-    if (g_left_speed_pid.fKi < 0.0f) g_left_speed_pid.fKi = 0.0f;
-    if (g_left_speed_pid.fKi > 500.0f) g_left_speed_pid.fKi = 500.0f;
-    if (g_left_speed_pid.fMax_Iout < 0.0f) g_left_speed_pid.fMax_Iout = 0.0f;
-    if (g_left_speed_pid.fMax_Iout > 10000.0f) g_left_speed_pid.fMax_Iout = 10000.0f;
-    if (g_left_speed_pid.fMax_Out < 0.0f) g_left_speed_pid.fMax_Out = 0.0f;
-    if (g_left_speed_pid.fMax_Out > 10000.0f) g_left_speed_pid.fMax_Out = 10000.0f;
-    if (g_right_speed_pid.fKp < 0.0f) g_right_speed_pid.fKp = 0.0f;
-    if (g_right_speed_pid.fKp > 500.0f) g_right_speed_pid.fKp = 500.0f;
-    if (g_right_speed_pid.fKi < 0.0f) g_right_speed_pid.fKi = 0.0f;
-    if (g_right_speed_pid.fKi > 500.0f) g_right_speed_pid.fKi = 500.0f;
-    if (g_right_speed_pid.fMax_Iout < 0.0f) g_right_speed_pid.fMax_Iout = 0.0f;
-    if (g_right_speed_pid.fMax_Iout > 10000.0f) g_right_speed_pid.fMax_Iout = 10000.0f;
-    if (g_right_speed_pid.fMax_Out < 0.0f) g_right_speed_pid.fMax_Out = 0.0f;
-    if (g_right_speed_pid.fMax_Out > 10000.0f) g_right_speed_pid.fMax_Out = 10000.0f;
-    // 起步低速区速度PI：同范围限幅，左右两个实例共享一套参数
+    // 常规/直道速度PI参数限幅
+    if (g_speed_pid.fKp < 0.0f) g_speed_pid.fKp = 0.0f;
+    if (g_speed_pid.fKp > 500.0f) g_speed_pid.fKp = 500.0f;
+    if (g_speed_pid.fKi < 0.0f) g_speed_pid.fKi = 0.0f;
+    if (g_speed_pid.fKi > 500.0f) g_speed_pid.fKi = 500.0f;
+    if (g_speed_pid.fMax_Iout < 0.0f) g_speed_pid.fMax_Iout = 0.0f;
+    if (g_speed_pid.fMax_Iout > 10000.0f) g_speed_pid.fMax_Iout = 10000.0f;
+    if (g_speed_pid.fMax_Out < 0.0f) g_speed_pid.fMax_Out = 0.0f;
+    if (g_speed_pid.fMax_Out > 10000.0f) g_speed_pid.fMax_Out = 10000.0f;
+
+    // 弯道速度PI参数限幅
+    if (g_curve_speed_pid.fKp < 0.0f) g_curve_speed_pid.fKp = 0.0f;
+    if (g_curve_speed_pid.fKp > 500.0f) g_curve_speed_pid.fKp = 500.0f;
+    if (g_curve_speed_pid.fKi < 0.0f) g_curve_speed_pid.fKi = 0.0f;
+    if (g_curve_speed_pid.fKi > 500.0f) g_curve_speed_pid.fKi = 500.0f;
+    if (g_curve_speed_pid.fMax_Iout < 0.0f) g_curve_speed_pid.fMax_Iout = 0.0f;
+    if (g_curve_speed_pid.fMax_Iout > 10000.0f) g_curve_speed_pid.fMax_Iout = 10000.0f;
+    if (g_curve_speed_pid.fMax_Out < 0.0f) g_curve_speed_pid.fMax_Out = 0.0f;
+    if (g_curve_speed_pid.fMax_Out > 10000.0f) g_curve_speed_pid.fMax_Out = 10000.0f;
+
+    // 环岛速度PI参数限幅
+    if (g_roundabout_speed_pid.fKp < 0.0f) g_roundabout_speed_pid.fKp = 0.0f;
+    if (g_roundabout_speed_pid.fKp > 500.0f) g_roundabout_speed_pid.fKp = 500.0f;
+    if (g_roundabout_speed_pid.fKi < 0.0f) g_roundabout_speed_pid.fKi = 0.0f;
+    if (g_roundabout_speed_pid.fKi > 500.0f) g_roundabout_speed_pid.fKi = 500.0f;
+    if (g_roundabout_speed_pid.fMax_Iout < 0.0f) g_roundabout_speed_pid.fMax_Iout = 0.0f;
+    if (g_roundabout_speed_pid.fMax_Iout > 10000.0f) g_roundabout_speed_pid.fMax_Iout = 10000.0f;
+    if (g_roundabout_speed_pid.fMax_Out < 0.0f) g_roundabout_speed_pid.fMax_Out = 0.0f;
+    if (g_roundabout_speed_pid.fMax_Out > 10000.0f) g_roundabout_speed_pid.fMax_Out = 10000.0f;
+
+    // 起步低速区速度PI参数限幅
     if (g_launch_speed_pid.fKp < 0.0f) g_launch_speed_pid.fKp = 0.0f;
     if (g_launch_speed_pid.fKp > 500.0f) g_launch_speed_pid.fKp = 500.0f;
     if (g_launch_speed_pid.fKi < 0.0f) g_launch_speed_pid.fKi = 0.0f;
@@ -1172,11 +1246,11 @@ void MotionControl_ApplyParams(void) {
     PID_Update(&g_long_steer_pid, &(PIDInitStruct){g_long_steer_pid.fKp, 0.0f, g_long_steer_pid.fKd, 0.0f, g_long_steer_pid.fMax_Out});
     PID_Update(&g_short_steer_pid, &(PIDInitStruct){g_short_steer_pid.fKp, 0.0f, g_short_steer_pid.fKd, 0.0f, g_short_steer_pid.fMax_Out});
     PID_Update(&g_curve_steer_pid, &(PIDInitStruct){g_curve_steer_pid.fKp, 0.0f, g_curve_steer_pid.fKd, 0.0f, g_curve_steer_pid.fMax_Out});
+    PID_Update(&g_roundabout_steer_pid, &(PIDInitStruct){g_roundabout_steer_pid.fKp, 0.0f, g_roundabout_steer_pid.fKd, 0.0f, g_roundabout_steer_pid.fMax_Out});
     PID_Update(&g_brake_steer_pid, &(PIDInitStruct){g_brake_steer_pid.fKp, 0.0f, g_brake_steer_pid.fKd, 0.0f, g_brake_steer_pid.fMax_Out});
-    PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
-    PID_Update(&g_left_speed_pid, &(PIDInitStruct){g_left_speed_pid.fKp, g_left_speed_pid.fKi, 0.0f, g_left_speed_pid.fMax_Iout, g_left_speed_pid.fMax_Out});
-    PID_Update(&g_right_speed_pid, &(PIDInitStruct){g_right_speed_pid.fKp, g_right_speed_pid.fKi, 0.0f, g_right_speed_pid.fMax_Iout, g_right_speed_pid.fMax_Out});
-    // 起步低速区速度PI：左右实例共用 g_launch_speed_pid 参数
-    PID_Update(&g_launch_left_pid, &(PIDInitStruct){g_launch_speed_pid.fKp, g_launch_speed_pid.fKi, 0.0f, g_launch_speed_pid.fMax_Iout, g_launch_speed_pid.fMax_Out});
-    PID_Update(&g_launch_right_pid, &(PIDInitStruct){g_launch_speed_pid.fKp, g_launch_speed_pid.fKi, 0.0f, g_launch_speed_pid.fMax_Iout, g_launch_speed_pid.fMax_Out});
+    // PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
+    tagPID_T *left_sp = mc_active_speed_param(g_encoder_left_speed);
+    tagPID_T *right_sp = mc_active_speed_param(g_encoder_right_speed);
+    PID_Update(&g_left_speed_pid, &(PIDInitStruct){left_sp->fKp, left_sp->fKi, 0.0f, left_sp->fMax_Iout, left_sp->fMax_Out});
+    PID_Update(&g_right_speed_pid, &(PIDInitStruct){right_sp->fKp, right_sp->fKi, 0.0f, right_sp->fMax_Iout, right_sp->fMax_Out});
 }
