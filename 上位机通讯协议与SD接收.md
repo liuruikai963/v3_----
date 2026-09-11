@@ -81,6 +81,7 @@ no_s_start=12.50
 no_s_end=13.60
 force_curve_start=2.80
 force_curve_end=4.50
+force_curve_cruise=380
 ===END===
 ```
 
@@ -122,6 +123,7 @@ force_curve_end=4.50
 | `right_speed_kp / ki / max_iout / max_out` | float | 右轮速度 PI 参数 |
 | `no_s_start / no_s_end` | float | S 弯可用窗口（秒），0,0 关闭 |
 | `force_curve_start / force_curve_end` | float | 强制弯道区间（秒），0,0 关闭 |
+| `force_curve_cruise` | int | 强制弯道专属巡航速度 |
 
 > float 固定**两位小数**（如 `55.00`），解析可用 `atof`；int 用 `atoi`。
 > 速度单位：5ms 编码器计数差（×4 脉冲），非轮速实际物理量。
@@ -218,7 +220,7 @@ while (读取一行 line):
 
 记录状态：0 READY / 1 REC / 2 FULL / 3 STOP / 4 LINE_LOST / 5 TIMEOUT / 6 ERROR
 
-> 协议版本 `3` 对应 MCU 端 `sd_record.c` 的 `RECORD_VERSION 0x0003`（v3：运行数据区新增左右编码器速度）。
+> 协议版本 `5` 对应 MCU 端 `sd_record.c` 的 `RECORD_VERSION 0x0005`（v5：运行数据区新增左右速度环积分 I 项累加值，长度 57 字节）。
 
 ### 2.2 单帧结构（2560 字节）
 
@@ -235,7 +237,7 @@ while (读取一行 line):
 | 18 | 2 | uint16 | 图像高度 |
 | 20 | 2 | uint16 | 图像字节数 |
 | 22 | 2 | uint16 | 三条线总字节数 |
-| 24 | 2 | uint16 | 运行数据字节数 |
+| 24 | 2 | uint16 | 运行数据字节数（当前为 57） |
 | 28 | 4 | uint32 | 有效载荷长度 |
 | 32 | 4 | uint32 | 图像数据偏移 |
 | 36 | 4 | uint32 | 运行数据偏移 |
@@ -244,7 +246,7 @@ while (读取一行 line):
 
 左右边界和中线 1685~1894：各 70 字节/行一个横坐标（左边界、右边界、中线）。
 
-运行数据 1895~1926：
+运行数据 1895~1951（共 57 字节）：
 
 | 相对偏移 | 长度 | 类型 | 内容 |
 |---:|---:|---|---|
@@ -259,9 +261,18 @@ while (读取一行 line):
 | 11 | 1 | uint8 | 当前目标行 aim_row |
 | 12 | 4 | float32 | PD 输出 |
 | 16 | 4 | float32 | 陀螺仪补偿输出 |
-| 20 | 4 | float32 | 中线拟合斜率 |
+| 20 | 4 | float32 | 中线拟合斜率 / lock_row |
 | 24 | 4 | float32 | gyro_z |
 | 28 | 4 | uint32 | 帧序号副本 |
+| 32 | 1 | uint8 | 斜入状态 diag_state |
+| 33 | 2 | int16 | 左编码器速度 encoder_left_speed |
+| 35 | 2 | int16 | 右编码器速度 encoder_right_speed |
+| 37 | 2 | int16 | 左目标速度 target_speed_left |
+| 39 | 2 | int16 | 右目标速度 target_speed_right |
+| 41 | 4 | float32 | 左速度环 PI 总输出 speed_pi_left |
+| 45 | 4 | float32 | 右速度环 PI 总输出 speed_pi_right |
+| 49 | 4 | float32 | 左速度环积分 I 项累加值 speed_i_left |
+| 53 | 4 | float32 | 右速度环积分 I 项累加值 speed_i_right |
 
 CRC32：偏移 2556，长度 4，校验范围为前 2556 字节。
 

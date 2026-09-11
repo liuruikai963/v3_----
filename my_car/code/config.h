@@ -61,6 +61,7 @@ extern float  g_mc_no_s_start;     // S弯道可用窗口开始时刻（秒）�
 extern float  g_mc_no_s_end;       // S弯道可用窗口结束时刻（秒）；start=0且end=0关闭S弯识别
 extern float  g_mc_force_curve_start; // 强制弯道区间开始时刻（秒），0,0=关闭
 extern float  g_mc_force_curve_end;   // 强制弯道区间结束时刻（秒），区间内全按弯道处理
+extern int16  g_mc_force_curve_cruise_speed; // 强制弯道专属巡航速度（默认380）
 extern int16  g_mc_gyro_kd;
 extern tagPID_T g_straight_steer_pid;
 extern tagPID_T g_long_steer_pid;            // 长直道PD（默认复用直道，可独立调节）

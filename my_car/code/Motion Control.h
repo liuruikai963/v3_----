@@ -70,6 +70,8 @@ typedef struct
     int16 target_speed_right;     // 目标速度（右）
     float speed_pi_left;          // 速度环 PI 计算输出（左）
     float speed_pi_right;         // 速度环 PI 计算输出（右）
+    float speed_i_left;           // 速度环积分累加项（左）
+    float speed_i_right;          // 速度环积分累加项（右）
     uint8 otsu_threshold;
     uint8 line_valid;
     uint8 near_avg;

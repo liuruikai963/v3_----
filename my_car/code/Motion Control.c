@@ -33,6 +33,7 @@ static int16   g_straight_cruise_speed = 2800; // 直道巡航速度（短直道
 static int16   g_long_straight_cruise_speed = 2800; // 长直道巡航速度（默认复用直道，ApplyParams同步）
 static int16   g_short_cruise_speed = 2200;    // 小减速巡航速度（前驱非长直道的减速区）
 static int16   g_curve_cruise_speed = 1900;    // 弯道巡航速度
+static int16   g_force_curve_cruise_speed = 480; // 强制弯道专属巡航速度
 static int16   g_s_curve_cruise_speed = 1900;  // S弯道巡航速度（默认复用弯道，ApplyParams同步）
 static int16   g_brake_cruise_speed = 0;       // 大减速巡航速度（长直道后进减速区使用）
 static int16   g_aim_row      = 31;    // 偏差计算行号（OLED 显示 1~70，下标 0~69）
@@ -643,10 +644,10 @@ static void mc_steering_control(void) {
     float left, right;          // 三路并联叠加后的最终 PWM（浮点）
 
     //基准速度分配
-    // if (g_road_type == MC_ROAD_S_CURVE)
-    //     base_speed = g_s_curve_cruise_speed;
-    // else
-    if (g_road_type == MC_ROAD_ROUNDABOUT)
+    if (mc_force_curve_in()) {
+        base_speed = g_force_curve_cruise_speed;
+    }
+    else if (g_road_type == MC_ROAD_ROUNDABOUT)
         base_speed = g_mc_roundabout_cruise_speed;
     else if (g_road_type == MC_ROAD_CURVE)
         base_speed = g_curve_cruise_speed;
@@ -1070,6 +1071,8 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
     status->target_speed_right = g_target_speed_right;
     status->speed_pi_left      = g_speed_pi_left;
     status->speed_pi_right     = g_speed_pi_right;
+    status->speed_i_left       = g_left_speed_pid.fIout;
+    status->speed_i_right      = g_right_speed_pid.fIout;
     status->otsu_threshold   = g_otsu_threshold;
     status->line_valid       = g_line_valid;
     status->near_avg         = g_near_avg;
@@ -1102,6 +1105,9 @@ void MotionControl_ApplyParams(void) {
     g_long_straight_cruise_speed = g_mc_long_straight_cruise_speed;
     g_short_cruise_speed = g_mc_short_cruise_speed;
     g_curve_cruise_speed = g_mc_curve_cruise_speed;
+    g_mc_force_curve_cruise_speed = clamp_i16(
+        g_mc_force_curve_cruise_speed, -3000, MC_MOTOR_LIMIT);
+    g_force_curve_cruise_speed = g_mc_force_curve_cruise_speed;
     g_s_curve_cruise_speed = g_mc_s_curve_cruise_speed;
     g_mc_brake_cruise_speed = clamp_i16(
         g_mc_brake_cruise_speed, -6000, MC_MOTOR_LIMIT);

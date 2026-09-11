@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x000Cu      // v12: 新增环岛独立转向PD与速度PI字段，旧版存档（v11）不再载入
+#define SD_PROFILE_VERSION  0x000Du      // v13: 新增强制弯道专属巡航速度 force_curve_cruise，旧版存档（v12）不再载入
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
@@ -98,8 +98,8 @@ typedef struct
     float no_s_end;            // S弯道可用窗口结束时刻（秒）；start=0且end=0关闭S弯识别
     float force_curve_start;   // 强制弯道区间开始时刻（秒，0,0=关闭）
     float force_curve_end;     // 强制弯道区间结束时刻（秒），区间内全按弯道处理
+    int16 force_curve_cruise;  // 强制弯道专属巡航速度
     int16 roundabout_cruise;   // 环岛巡航速度（默认与弯道一致，可独立调节）
-    int16 reserved2;           // 4字节对齐
     float roundabout_kp;       // 环岛转向 Kp
     float roundabout_kd;       // 环岛转向 Kd
     float roundabout_max_out;  // 环岛转向最大输出
@@ -217,6 +217,7 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(!sd_profile_float_valid(p->no_s_end, 0.0f, 25.0f)) return 0;
     if(!sd_profile_float_valid(p->force_curve_start, 0.0f, 25.0f)) return 0;
     if(!sd_profile_float_valid(p->force_curve_end, 0.0f, 25.0f)) return 0;
+    if(p->force_curve_cruise < -3000 || p->force_curve_cruise > 10000) return 0;
     if(p->roundabout_cruise < -3000 || p->roundabout_cruise > 10000) return 0;
     if(!sd_profile_float_valid(p->roundabout_kp, 0.0f, 500.0f)
        || !sd_profile_float_valid(p->roundabout_kd, 0.0f, 500.0f)
@@ -281,6 +282,7 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->no_s_end = g_mc_no_s_end;
     p->force_curve_start = g_mc_force_curve_start;
     p->force_curve_end = g_mc_force_curve_end;
+    p->force_curve_cruise = g_mc_force_curve_cruise_speed;
     p->roundabout_cruise = g_mc_roundabout_cruise_speed;
     p->roundabout_kp = g_roundabout_steer_pid.fKp;
     p->roundabout_kd = g_roundabout_steer_pid.fKd;
@@ -344,6 +346,7 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_no_s_end = p->no_s_end;
     g_mc_force_curve_start = p->force_curve_start;
     g_mc_force_curve_end = p->force_curve_end;
+    g_mc_force_curve_cruise_speed = p->force_curve_cruise;
     g_mc_roundabout_cruise_speed = p->roundabout_cruise;
     g_roundabout_steer_pid.fKp = p->roundabout_kp;
     g_roundabout_steer_pid.fKd = p->roundabout_kd;
@@ -650,6 +653,7 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
         uart_printf(UART_3, "force_curve_start=%s\r\n", tmp);
         fmt_float2(tmp, loaded.force_curve_end);
         uart_printf(UART_3, "force_curve_end=%s\r\n", tmp);
+        uart_printf(UART_3, "force_curve_cruise=%d\r\n", loaded.force_curve_cruise);
         uart_printf(UART_3, "roundabout_cruise=%d\r\n", loaded.roundabout_cruise);
         fmt_float2(tmp, loaded.roundabout_kp);
         uart_printf(UART_3, "roundabout_kp=%s\r\n", tmp);
@@ -1158,6 +1162,7 @@ void menu_demo_init(void)
                            0.1f, 2, 1, motion_params_changed);
     add_value_float_format(&speed_page, "CrvEnd", &g_mc_force_curve_end,
                            0.1f, 2, 1, motion_params_changed);
+    add_value(&speed_page, "FrcCruise", &g_mc_force_curve_cruise_speed, 5, motion_params_changed);
     add_func(&speed_page, " [Save Flash]", mc_param_save_callback);
 
     // ---- 驱动调参总页（可滚动；包含速度 PI 和各道路转向 PD） ----

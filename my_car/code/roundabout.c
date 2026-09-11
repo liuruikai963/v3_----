@@ -1022,7 +1022,7 @@ uint8 Roundabout_Process(
 
     // 7) 状态3判断与处理：拉线入环
     uint8 state3_enter = (s_roundabout_state == ROUNDABOUT_STATE_3) ||
-                         (s_roundabout_state == ROUNDABOUT_STATE_2 && s_corner_up_y > 0 && s_corner_up_y < 58);
+                         (s_roundabout_state == ROUNDABOUT_STATE_2 && s_corner_up_y > 0 && s_corner_up_y < 55);
 
     if (state3_enter || s_roundabout_state == ROUNDABOUT_STATE_4)
     {

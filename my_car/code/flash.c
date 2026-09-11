@@ -27,7 +27,7 @@
  *    [43] = force_curve_start  (强制弯道区间开始时刻，秒)
  *    [44] = force_curve_end    (强制弯道区间结束时刻，秒)
  *    [45] = roundabout_cruise_speed (环岛巡航速度，float)
- *    [46] = reserved           (uint32)
+ *    [46] = force_curve_cruise_speed (强制弯道巡航速度，float)
  *    [47] = reserved           (uint32)
  *    [48]~[51] = 常规速度 PI：Kp、Ki、MaxIout、MaxOut
  *    [52]~[55] = 弯道专属速度 PI：Kp、Ki、MaxIout、MaxOut
@@ -50,7 +50,7 @@
 #define FLASH_SAVE_PAGE      3     // 该扇区最后一页
 #define FLASH_BUF_SIZE       71    // 68个参数 + 版本 + 校验 + 魔数
 #define FLASH_MAGIC          0xDEADBEEF
-#define FLASH_PARAM_VERSION  0x00140000  // v20: 新增环岛转向PD buf[60..63] 与速度PI buf[64..67]；旧版Flash参数需重新保存
+#define FLASH_PARAM_VERSION  0x00180000  // v24: 同步最新实车参数（弯道430/起步0.75s 4500/强制弯道480/环岛390等）
 
 uint8 flash_params_valid = 0;
 
@@ -196,6 +196,7 @@ void mc_param_load_from_flash(void)
             g_mc_force_curve_start = buf[43].float_type;
             g_mc_force_curve_end = buf[44].float_type;
             g_mc_roundabout_cruise_speed = (int16)buf[45].float_type;
+            g_mc_force_curve_cruise_speed = (int16)buf[46].float_type;
             g_speed_pid.fKp       = buf[48].float_type;
             g_speed_pid.fKi       = buf[49].float_type;
             g_speed_pid.fMax_Iout = buf[50].float_type;
@@ -283,7 +284,7 @@ void mc_param_save_to_flash(void)
     buf[43].float_type  = g_mc_force_curve_start;
     buf[44].float_type  = g_mc_force_curve_end;
     buf[45].float_type  = (float)g_mc_roundabout_cruise_speed;
-    buf[46].uint32_type = 0u;
+    buf[46].float_type  = (float)g_mc_force_curve_cruise_speed;
     buf[47].uint32_type = 0u;
     buf[48].float_type  = g_speed_pid.fKp;
     buf[49].float_type  = g_speed_pid.fKi;

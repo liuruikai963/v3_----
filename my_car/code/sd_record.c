@@ -31,14 +31,14 @@
 
 #define RECORD_HEADER_MAGIC       (0x4E555253u)  /* 记录头魔数（小端字节序，即字符串 "SRUN"） */
 #define RECORD_FRAME_MAGIC        (0x454D5246u)  /* 单帧魔数（小端字节序，即字符串 "FRME"） */
-#define RECORD_VERSION            (0x0004u)  /* v4：运行数据区新增左右目标速度和速度PI输出 */
+#define RECORD_VERSION            (0x0005u)  /* v5：运行数据区新增左右速度环积分I项 */
 #define RECORD_HEADER_CRC_OFFSET  (SD_BLOCK_SIZE - 4u)              /* 记录头 CRC 存放在扇区最后 4 字节 */
 #define RECORD_FRAME_BYTES        (SD_RECORD_FRAME_SECTORS * SD_BLOCK_SIZE)  /* 单帧总字节数（5×512） */
 #define RECORD_FRAME_CRC_OFFSET   (RECORD_FRAME_BYTES - 4u)         /* 每帧 CRC 存放在帧数据最后 4 字节 */
 #define RECORD_FRAME_HEADER_SIZE  (40u)     /* 每帧固定帧头长度（字节） */
 #define RECORD_IMAGE_BYTES        ((SD_RECORD_IMAGE_W * SD_RECORD_IMAGE_H + 7u) / 8u)  /* 二值图按位打包后的字节数 */
 #define RECORD_LINE_BYTES         (SD_RECORD_IMAGE_H * 3u)          /* 左边界+右边界+中线，每行各占 1 字节 */
-#define RECORD_RUNTIME_BYTES      (49u)     /* 帧内运行数据区长度 */
+#define RECORD_RUNTIME_BYTES      (57u)     /* 帧内运行数据区长度 */
 #define RECORD_RUNTIME_OFFSET     (RECORD_FRAME_HEADER_SIZE + RECORD_IMAGE_BYTES + RECORD_LINE_BYTES)  /* 运行数据区相对帧首的偏移 */
 #define RECORD_PACKET_HEADER_SIZE (8u)     /* 单向回放包帧头："SDFR"+帧号(4B小端) */
 #define RECORD_FRAME_COPIES       (2u)     /* 每帧发送两份，供上位机择优校验 */
@@ -257,6 +257,8 @@ static void record_pack_frame(const MotionControlStatus *status)
     put_i16(&g_record_buffer[runtime_offset + 39], status->target_speed_right);
     put_float(&g_record_buffer[runtime_offset + 41], status->speed_pi_left);
     put_float(&g_record_buffer[runtime_offset + 45], status->speed_pi_right);
+    put_float(&g_record_buffer[runtime_offset + 49], status->speed_i_left);
+    put_float(&g_record_buffer[runtime_offset + 53], status->speed_i_right);
 
     crc = record_crc32(g_record_buffer, RECORD_FRAME_CRC_OFFSET);
     put_u32(&g_record_buffer[RECORD_FRAME_CRC_OFFSET], crc);
@@ -355,12 +357,12 @@ void SDRecord_OnProcessedFrame(void)
     {
         g_recording = 0;
         g_record_state = SD_RECORD_STATE_FULL;
+        record_write_header(g_record_state);
     }
-    /* 帧数据成功后才更新头：突然断电时，头中的帧数只指向完整帧。 */
-    if(record_write_header(g_record_state) != 0)
+    else if((g_record_frames % 60u) == 0u)
     {
-        g_recording = 0;
-        g_record_state = SD_RECORD_STATE_ERROR;
+        /* 定期（约1秒）刷新一次记录头，避免每帧擦写0号扇区引发SD卡内部GC阻塞与坏帧 */
+        record_write_header(g_record_state);
     }
 }
 
@@ -492,8 +494,8 @@ void SDRecord_Playback(void)
 {
     uint32 total = 0;
     uint32 i;
+    uint32 skipped = 0;
     uint8 aborted = 0;
-    uint8 failed = 0;
 
     MotionControl_Stop();
     SDRecord_Stop();
@@ -534,8 +536,8 @@ void SDRecord_Playback(void)
         if(sd_read_sector(g_record_buffer, sector, SD_RECORD_FRAME_SECTORS) != 0
            || !record_frame_valid(g_record_buffer, i))
         {
-            failed = 1;
-            break;
+            skipped++;
+            continue; /* 损坏帧跳过继续发送后续帧，上位机自带缺失帧容错与分析 */
         }
 
         record_send_frame_copies(g_record_buffer, i);
@@ -548,10 +550,14 @@ void SDRecord_Playback(void)
     record_uart_wait_tx_complete();
     debug_init();
 
-    if(failed)
-        playback_show("SEND FAIL", i, total);
-    else if(aborted)
+    if(aborted)
         playback_show("STOPPED", i, total);
+    else if(skipped > 0)
+    {
+        char msg[16];
+        snprintf(msg, sizeof(msg), "SKIP %lu", (unsigned long)skipped);
+        playback_show(msg, total - skipped, total);
+    }
     else
         playback_show("DONE", total, total);
 
