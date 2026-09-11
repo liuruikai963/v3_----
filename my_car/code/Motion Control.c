@@ -264,17 +264,19 @@ static float mc_fit_edge_slope(const int16 *edge)
  * 求边界曲线 edge[row] 与拟合直线 (a + b*row) 的第一个交点行号（浮点插值）。
  * 交点行号越小=离车越近=弯道越急。找不到交点返回 -1。
  */
-static float mc_first_intersection(const int16 *edge, float a, float b)
+static float mc_first_intersection(const int16 *edge, float intercept_col, float slope_val, int16 start_search_row)
 {
-    int16 row;
-    float previous = edge[0] - a;
-    if(abs_float(previous) < 0.0001f) return 0.0f;
-    for(row = 1; row < MC_IMAGE_H; row++) {
-        float current = edge[row] - (a + b * row);
-        if(abs_float(current) < 0.0001f) return (float)row;
-        if(previous * current < 0.0f)
-            return (row - 1) + abs_float(previous) / (abs_float(previous) + abs_float(current));
-        previous = current;
+    int16 scan_row;
+    float previous_delta;
+    if(start_search_row < 0 || start_search_row >= MC_IMAGE_H) start_search_row = 0;
+    previous_delta = edge[start_search_row] - (intercept_col + slope_val * (float)start_search_row);
+    if(abs_float(previous_delta) < 0.0001f) return (float)start_search_row;
+    for(scan_row = start_search_row + 1; scan_row < MC_IMAGE_H; scan_row++) {
+        float current_delta = edge[scan_row] - (intercept_col + slope_val * (float)scan_row);
+        if(abs_float(current_delta) < 0.0001f) return (float)scan_row;
+        if(previous_delta * current_delta < 0.0f)
+            return (float)(scan_row - 1) + abs_float(previous_delta) / (abs_float(previous_delta) + abs_float(current_delta));
+        previous_delta = current_delta;
     }
     return -1.0f;
 }
@@ -368,6 +370,9 @@ static void mc_update_road_by_auxiliary_lines(void)
     float right_b = mc_fit_edge_slope(g_right_edge);
     float left_row, right_row;
     uint8 base_type;   // 0=直道, 1=减速区, 2=弯道
+    int16 left_start_row = 0;
+    int16 right_start_row = 0;
+    float left_intercept, right_intercept;
 #if 0  // 目前不使用S弯道：相关识别与强制启用代码整体注释
     uint8 is_s_curve;    // 1=本帧按S弯道处理
     uint8 s_curve_forced; // 1=本帧为强制纠正（不计入S历史，强制只使用一次）
@@ -393,8 +398,25 @@ static void mc_update_road_by_auxiliary_lines(void)
 
     if(left_b > -0.35f) left_b = -0.35f; else if(left_b < -1.2f) left_b = -1.2f;
     if(right_b < 0.35f) right_b = 0.35f; else if(right_b > 1.2f) right_b = 1.2f;
-    left_row = mc_first_intersection(g_left_edge, g_left_edge[0] - 13.0f, left_b);
-    right_row = mc_first_intersection(g_right_edge, g_right_edge[0] + 13.0f, right_b);
+
+    // 从近车端(row 0)向上寻找第一个真实有效边界行（最多检索前25行）
+    // 双重校验：不仅标志位必须有效，且坐标值不能处于贴边丢线死区(小车左边界<183，小车右边界>5)
+    while(left_start_row < 25 && (!g_boundary_left[left_start_row] || g_left_edge[left_start_row] >= (MC_IMAGE_W - 5))) {
+        left_start_row++;
+    }
+    if(left_start_row >= 25) left_start_row = 0; // 若近端全丢线，保底使用第0行
+
+    while(right_start_row < 25 && (!g_boundary_right[right_start_row] || g_right_edge[right_start_row] <= 5)) {
+        right_start_row++;
+    }
+    if(right_start_row >= 25) right_start_row = 0;
+
+    // 以第一个真实有效边界点向赛道内侧平移 13px，反推第0行截距
+    left_intercept = (g_left_edge[left_start_row] - 13.0f) - left_b * (float)left_start_row;
+    right_intercept = (g_right_edge[right_start_row] + 13.0f) - right_b * (float)right_start_row;
+
+    left_row = mc_first_intersection(g_left_edge, left_intercept, left_b, left_start_row);
+    right_row = mc_first_intersection(g_right_edge, right_intercept, right_b, right_start_row);
     if(g_lock_side == 1 && left_row >= 0.0f) g_lock_row = left_row;
     else if(g_lock_side == 2 && right_row >= 0.0f) g_lock_row = right_row;
     else if(left_row < 0.0f && right_row < 0.0f) { g_lock_side = 0; g_lock_row = -1.0f; }
@@ -455,15 +477,20 @@ static void mc_update_road_by_auxiliary_lines(void)
         else
             mc_force_road_type(MC_ROAD_SHORT_STRAIGHT);
     } else if(base_type == 1) {
-        // 减速区：类型由"进入减速区时的前驱状态"决定并在减速区内保持：
-        //   前驱长直道   → 大减速（保持到离开减速区）
-        //   前驱短直道   → 小减速（保持到离开减速区）
-        //   已在减速区   → 保持进入时定的类型
-        if(g_road_type != MC_ROAD_BIG_BRAKE && g_road_type != MC_ROAD_SMALL_BRAKE) {
-            if(g_straight_frame_count >= MC_LONG_STRAIGHT_FRAMES)
-                mc_force_road_type(MC_ROAD_BIG_BRAKE);
-            else
-                mc_force_road_type(MC_ROAD_SMALL_BRAKE);
+        // 减速区：只能由直道进入！若上一帧处于弯道中，绝对不允许进入减速，继续保持弯道锁定
+        if(g_road_type == MC_ROAD_CURVE) {
+            mc_force_road_type(MC_ROAD_CURVE);
+        } else {
+            // 类型由"进入减速区时的前驱状态"决定并在减速区内保持：
+            //   前驱长直道   → 大减速（保持到离开减速区）
+            //   前驱短直道   → 小减速（保持到离开减速区）
+            //   已在减速区   → 保持进入时定的类型
+            if(g_road_type != MC_ROAD_BIG_BRAKE && g_road_type != MC_ROAD_SMALL_BRAKE) {
+                if(g_straight_frame_count >= MC_LONG_STRAIGHT_FRAMES)
+                    mc_force_road_type(MC_ROAD_BIG_BRAKE);
+                else
+                    mc_force_road_type(MC_ROAD_SMALL_BRAKE);
+            }
         }
         g_straight_frame_count = 0;
     } else {
@@ -497,9 +524,14 @@ static void mc_image_process(void) {
         for (col = 0; col < MC_IMAGE_W; col++)
             g_processed_image[row][col] = mt9v03x_image[row][col];
 
-    // 2) 大津法 — 自适应二值化阈值
-    g_otsu_threshold = OtsuMethod(&g_processed_image[0][0],
-                                  MC_IMAGE_W, MC_IMAGE_H);
+    // 2) 大津法 — 自适应二值化阈值（带上下限限幅）
+    {
+        uint8 otsu = OtsuMethod(&g_processed_image[0][0],
+                                MC_IMAGE_W, MC_IMAGE_H);
+        if (otsu < g_mc_otsu_min) otsu = g_mc_otsu_min;
+        else if (otsu > g_mc_otsu_max) otsu = g_mc_otsu_max;
+        g_otsu_threshold = otsu;
+    }
 
     // 3) 最长白列搜线 — 逐行找左右边界并计算中线，输出到全局数组
     LongestWhiteColumnSearch(&g_processed_image[0][0],
@@ -1117,6 +1149,7 @@ void MotionControl_ApplyParams(void) {
     g_aim_row = g_mc_aim_row;
 
     g_track_threshold = g_mc_track_threshold;
+    if (g_mc_otsu_min > g_mc_otsu_max) g_mc_otsu_min = g_mc_otsu_max;
 
     g_mc_steer_deadzone = clamp_i16(g_mc_steer_deadzone, 0, 20);
     g_steer_deadzone = g_mc_steer_deadzone;

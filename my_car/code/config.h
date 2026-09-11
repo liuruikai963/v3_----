@@ -50,6 +50,8 @@ extern int16  g_mc_s_curve_cruise_speed; // S弯道巡航速度（默认复用�
 extern int16  g_mc_roundabout_cruise_speed; // 环岛巡航速度（默认复用弯道，可独立调节）
 extern int16  g_mc_aim_row;
 extern uint8  g_mc_track_threshold;
+extern uint8  g_mc_otsu_min;         // 大津法计算阈值下限（默认 100）
+extern uint8  g_mc_otsu_max;         // 大津法计算阈值上限（默认 160）
 extern int16  g_mc_steer_deadzone;
 extern int16  g_mc_auto_run_timeout;
 extern float  g_mc_dev_lpf_alpha;

@@ -28,15 +28,16 @@
  *    [44] = force_curve_end    (强制弯道区间结束时刻，秒)
  *    [45] = roundabout_cruise_speed (环岛巡航速度，float)
  *    [46] = force_curve_cruise_speed (强制弯道巡航速度，float)
- *    [47] = reserved           (uint32)
+ *    [47] = otsu_min           (大津法阈值下限，float)
  *    [48]~[51] = 常规速度 PI：Kp、Ki、MaxIout、MaxOut
  *    [52]~[55] = 弯道专属速度 PI：Kp、Ki、MaxIout、MaxOut
  *    [56]~[59] = 起步低速区速度 PI：Kp、Ki、MaxIout、MaxOut
  *    [60]~[63] = 环岛转向 PID：Kp、Kd、reserved、MaxOut
  *    [64]~[67] = 环岛专属速度 PI：Kp、Ki、MaxIout、MaxOut
- *    [68] = version            (uint32)
- *    [69] = checksum           (uint32，对 [0]~[67] 做 FNV-1a hash)
- *    [70] = magic              (uint32，0xDEADBEEF 标记数据有效性)
+ *    [68] = otsu_max           (大津法阈值上限，float)
+ *    [69] = version            (uint32)
+ *    [70] = checksum           (uint32，对 [0]~[68] 做 FNV-1a hash)
+ *    [71] = magic              (uint32，0xDEADBEEF 标记数据有效性)
  *
  *  版本号已升级；旧版参数不会按新布局读取。
  */
@@ -48,9 +49,9 @@
 //=================================================== 存储参数 ===================================================
 #define FLASH_SAVE_SECTOR    63    // 最后一个扇区
 #define FLASH_SAVE_PAGE      3     // 该扇区最后一页
-#define FLASH_BUF_SIZE       71    // 68个参数 + 版本 + 校验 + 魔数
+#define FLASH_BUF_SIZE       72    // 69个参数 + 版本 + 校验 + 魔数
 #define FLASH_MAGIC          0xDEADBEEF
-#define FLASH_PARAM_VERSION  0x00180000  // v24: 同步最新实车参数（弯道430/起步0.75s 4500/强制弯道480/环岛390等）
+#define FLASH_PARAM_VERSION  0x00190000  // v25: 增加大津法上下限 otsu_min / otsu_max
 
 uint8 flash_params_valid = 0;
 
@@ -59,7 +60,7 @@ static flash_data_union buf[FLASH_BUF_SIZE];
 static uint32 mc_param_checksum(void)
 {
     uint32 hash = 2166136261u;
-    for(uint8 i = 0; i < 68; i++)
+    for(uint8 i = 0; i < 69; i++)
     {
         hash ^= buf[i].uint32_type;
         hash *= 16777619u;
@@ -158,6 +159,12 @@ static uint8 mc_param_values_valid(void)
     if(buf[42].float_type < 0.0f || buf[42].float_type > 25.0f) return 0;
     if(buf[43].float_type < 0.0f || buf[43].float_type > 25.0f) return 0;
     if(buf[44].float_type < 0.0f || buf[44].float_type > 25.0f) return 0;
+    float otsu_min = buf[47].float_type;
+    float otsu_max = buf[68].float_type;
+    if(otsu_min != otsu_min || otsu_max != otsu_max) return 0;
+    if(otsu_min < 0.0f || otsu_min > 255.0f) return 0;
+    if(otsu_max < 0.0f || otsu_max > 255.0f) return 0;
+    if(otsu_min > otsu_max) return 0;
     return 1;
 }
 
@@ -169,10 +176,10 @@ void mc_param_load_from_flash(void)
     {
         flash_read_page(FLASH_SAVE_SECTOR, FLASH_SAVE_PAGE, (uint32 *)buf, FLASH_BUF_SIZE);
 
-        if (buf[70].uint32_type == FLASH_MAGIC
+        if (buf[71].uint32_type == FLASH_MAGIC
             && mc_param_values_valid()
-            && buf[68].uint32_type == FLASH_PARAM_VERSION
-            && buf[69].uint32_type == mc_param_checksum())
+            && buf[69].uint32_type == FLASH_PARAM_VERSION
+            && buf[70].uint32_type == mc_param_checksum())
         {
             flash_params_valid = 1;
             g_mc_straight_cruise_speed = (int16)buf[0].float_type;
@@ -197,6 +204,8 @@ void mc_param_load_from_flash(void)
             g_mc_force_curve_end = buf[44].float_type;
             g_mc_roundabout_cruise_speed = (int16)buf[45].float_type;
             g_mc_force_curve_cruise_speed = (int16)buf[46].float_type;
+            g_mc_otsu_min              = (uint8)buf[47].float_type;
+            g_mc_otsu_max              = (uint8)buf[68].float_type;
             g_speed_pid.fKp       = buf[48].float_type;
             g_speed_pid.fKi       = buf[49].float_type;
             g_speed_pid.fMax_Iout = buf[50].float_type;
@@ -285,7 +294,7 @@ void mc_param_save_to_flash(void)
     buf[44].float_type  = g_mc_force_curve_end;
     buf[45].float_type  = (float)g_mc_roundabout_cruise_speed;
     buf[46].float_type  = (float)g_mc_force_curve_cruise_speed;
-    buf[47].uint32_type = 0u;
+    buf[47].float_type  = (float)g_mc_otsu_min;
     buf[48].float_type  = g_speed_pid.fKp;
     buf[49].float_type  = g_speed_pid.fKi;
     buf[50].float_type  = g_speed_pid.fMax_Iout;
@@ -306,9 +315,10 @@ void mc_param_save_to_flash(void)
     buf[65].float_type  = g_roundabout_speed_pid.fKi;
     buf[66].float_type  = g_roundabout_speed_pid.fMax_Iout;
     buf[67].float_type  = g_roundabout_speed_pid.fMax_Out;
-    buf[68].uint32_type = FLASH_PARAM_VERSION;
-    buf[69].uint32_type = mc_param_checksum();
-    buf[70].uint32_type = FLASH_MAGIC;
+    buf[68].float_type  = (float)g_mc_otsu_max;
+    buf[69].uint32_type = FLASH_PARAM_VERSION;
+    buf[70].uint32_type = mc_param_checksum();
+    buf[71].uint32_type = FLASH_MAGIC;
 
     flash_erase_sector(FLASH_SAVE_SECTOR, FLASH_SAVE_PAGE);
     flash_write_page(FLASH_SAVE_SECTOR, FLASH_SAVE_PAGE, (const uint32 *)buf, FLASH_BUF_SIZE);

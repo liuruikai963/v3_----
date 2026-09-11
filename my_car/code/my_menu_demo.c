@@ -22,7 +22,7 @@
 #include <stdio.h>
 
 #define SD_PROFILE_MAGIC    0x4D435052u  // "MCPR"：运动控制参数记录
-#define SD_PROFILE_VERSION  0x000Du      // v13: 新增强制弯道专属巡航速度 force_curve_cruise，旧版存档（v12）不再载入
+#define SD_PROFILE_VERSION  0x000Eu      // v14: 新增大津法上下限 otsu_min / otsu_max，旧版存档（v13）不再载入
 #define SD_PROFILE_HEADER_SIZE 12u
 #define SD_PROFILE_STABLE_OFFSET 2u      // 稳定版使用倒数第2扇区
 #define SD_PROFILE_FAST_OFFSET   3u      // 快速版使用倒数第3扇区
@@ -56,6 +56,8 @@ typedef struct
     int16 auto_run_timeout;
     int16 gyro_kd;
     uint8 track_threshold;
+    uint8 otsu_min;
+    uint8 otsu_max;
     uint8 reserved;
     float dev_lpf_alpha;
     float short_threshold;
@@ -175,6 +177,7 @@ static uint8 sd_profile_payload_valid(const SDProfilePayload *p)
     if(p->steer_deadzone < 0 || p->steer_deadzone > 20) return 0;
     if(p->auto_run_timeout < 1 || p->auto_run_timeout > 120) return 0;
     if(p->gyro_kd < 0 || p->gyro_kd > 30) return 0;
+    if(p->otsu_min > p->otsu_max) return 0;
     if(!sd_profile_float_valid(p->dev_lpf_alpha, 0.0f, 1.0f)) return 0;
     if(!sd_profile_float_valid(p->short_threshold, 0.0f, 69.0f)) return 0;
     if(!sd_profile_float_valid(p->curve_threshold, 0.0f, 69.0f)) return 0;
@@ -241,6 +244,8 @@ static void sd_profile_capture(SDProfilePayload *p)
     p->auto_run_timeout = g_mc_auto_run_timeout;
     p->gyro_kd = g_mc_gyro_kd;
     p->track_threshold = g_mc_track_threshold;
+    p->otsu_min = g_mc_otsu_min;
+    p->otsu_max = g_mc_otsu_max;
     p->dev_lpf_alpha = g_mc_dev_lpf_alpha;
     p->short_threshold = (float)g_mc_short_row_threshold;
     p->curve_threshold = (float)g_mc_curve_row_threshold;
@@ -305,6 +310,8 @@ static void sd_profile_apply(const SDProfilePayload *p)
     g_mc_auto_run_timeout = p->auto_run_timeout;
     g_mc_gyro_kd = p->gyro_kd;
     g_mc_track_threshold = p->track_threshold;
+    g_mc_otsu_min = p->otsu_min;
+    g_mc_otsu_max = p->otsu_max;
     g_mc_dev_lpf_alpha = p->dev_lpf_alpha;
     g_mc_short_row_threshold = (int16)p->short_threshold;
     g_mc_curve_row_threshold = (int16)p->curve_threshold;
@@ -575,6 +582,8 @@ static uint8 sd_profile_send(SDProfileSlot slot, const char *label)
         uart_printf(UART_3, "auto_run_timeout=%d\r\n", loaded.auto_run_timeout);
         uart_printf(UART_3, "gyro_kd=%d\r\n", loaded.gyro_kd);
         uart_printf(UART_3, "track_threshold=%d\r\n", loaded.track_threshold);
+        uart_printf(UART_3, "otsu_min=%d\r\n", loaded.otsu_min);
+        uart_printf(UART_3, "otsu_max=%d\r\n", loaded.otsu_max);
 
         fmt_float2(tmp, loaded.dev_lpf_alpha);
         uart_printf(UART_3, "dev_lpf_alpha=%s\r\n", tmp);
@@ -935,6 +944,9 @@ static void auto_run_camera_preview(void)
                 MC_IMAGE_W, MC_IMAGE_H,
                 128, 64,
                 status.otsu_threshold);
+            char otsu_disp[4];
+            sprintf(otsu_disp, "%3d", (int)status.otsu_threshold);
+            oled_show_string(110, 0, otsu_disp);
         }
 
         IWDG_ReloadCounter();
@@ -1147,6 +1159,8 @@ void menu_demo_init(void)
     add_value(&speed_page, "AimRow", &g_mc_aim_row, 1, motion_params_changed);
     add_value(&speed_page, "DeadZone", &g_mc_steer_deadzone, 1, motion_params_changed);
     add_value_uint8(&speed_page, "TrackTH", &g_mc_track_threshold, 1, motion_params_changed);
+    add_value_uint8(&speed_page, "OtsuMin", &g_mc_otsu_min, 1, motion_params_changed);
+    add_value_uint8(&speed_page, "OtsuMax", &g_mc_otsu_max, 1, motion_params_changed);
     add_value(&speed_page, "RunTime", &g_mc_auto_run_timeout, 1, motion_params_changed);
     add_value_float_format(&speed_page, "DevAlpha", &g_mc_dev_lpf_alpha,
                            0.05f, 1, 2, motion_params_changed);
