@@ -932,6 +932,17 @@ static void auto_run_camera_preview(void)
             MenuRender(1);
             return;
         }
+        // KEY3：加大 OtsuMax；KEY4：减小 OtsuMax（实时生效，不需要退出菜单）
+        if(key == 3)
+        {
+            if(g_mc_otsu_max < 255) g_mc_otsu_max++;
+            MotionControl_ApplyParams();
+        }
+        if(key == 4)
+        {
+            if(g_mc_otsu_max > g_mc_otsu_min) g_mc_otsu_max--;
+            MotionControl_ApplyParams();
+        }
 
         if(mt9v03x_finish_flag)
         {
@@ -944,9 +955,14 @@ static void auto_run_camera_preview(void)
                 MC_IMAGE_W, MC_IMAGE_H,
                 128, 64,
                 status.otsu_threshold);
-            char otsu_disp[4];
-            sprintf(otsu_disp, "%3d", (int)status.otsu_threshold);
-            oled_show_string(110, 0, otsu_disp);
+            // 左上角：当前 OtsuMax 上限（KEY3/KEY4 可调）
+            char max_disp[4];
+            sprintf(max_disp, "%3d", (int)g_mc_otsu_max);
+            oled_show_string(0, 0, max_disp);
+            // 右上角：大津法算法原始结果（限幅前）
+            char raw_disp[4];
+            sprintf(raw_disp, "%3d", (int)status.otsu_raw);
+            oled_show_string(110, 0, raw_disp);
         }
 
         IWDG_ReloadCounter();

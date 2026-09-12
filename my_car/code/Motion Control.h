@@ -73,6 +73,7 @@ typedef struct
     float speed_i_left;           // 速度环积分累加项（左）
     float speed_i_right;          // 速度环积分累加项（右）
     uint8 otsu_threshold;
+    uint8 otsu_raw;               // 大津法原始计算结果（限幅前）
     uint8 line_valid;
     uint8 near_avg;
     uint8 auto_run_locked;

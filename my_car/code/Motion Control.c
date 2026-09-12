@@ -46,6 +46,8 @@ static int16   g_gyro_kd = 6;            // Z轴角速度阻尼系数
 
 // 长直道判定：直道连续帧数 ≥ 此值 → 长直道（宏写死，与上位机默认35一致）
 #define MC_LONG_STRAIGHT_FRAMES   35
+// 弯道前瞻门限：中线滑动方差拐点行号 < 此值方允许确认入弯（与上位机默认28一致）
+#define MC_CORNER_ROW_CURVE_THRESHOLD   28
 // 连续直道帧数（跨帧计数；进入减速区/弯道或发车等待期清零）
 static int16 g_straight_frame_count = 0;
 
@@ -129,6 +131,7 @@ static MotionRoadType g_road_candidate = MC_ROAD_SHORT_STRAIGHT; // 道路候选
 static uint8 g_road_candidate_frames;                      // 候选保持帧数（历史保留，只写不读）
 static float g_lock_row = -1.0f;      // 锁定侧的边界拟合线交点行号（-1=无交点/失效）
 static uint8 g_lock_side;             // 锁定交点所用边界：0=无，1=小车左侧，2=小车右侧
+static int16 g_corner_row = -1;       // 中线滑动方差检测到的弯道拐点行号（-1=未检测到）
 static float g_pd_output;             // 摄像头PD输出（已含死区处理，未限幅）
 
 // 编码器与速度环状态（5ms采样，计数差直接作为速度反馈）
@@ -179,7 +182,8 @@ static volatile uint8 g_auto_run_locked;   // 1=超时或出线锁定，需退�
 
 // 共享图像缓存（188×70，避免栈溢出）
 static uint8 g_processed_image[MC_IMAGE_H][MC_IMAGE_W];  // 滤波前原始图副本（供显示/记录/搜线）
-static uint8 g_otsu_threshold = 128;                     // 本帧大津法得到的二值化阈值
+static uint8 g_otsu_threshold = 128;                     // 本帧大津法得到的二值化阈值（限幅后）
+static uint8 g_otsu_raw = 128;                           // 本帧大津法原始计算结果（限幅前）
 
 // ─────────── 工具函数 ───────────
 static int16 clamp_i16(int16 v, int16 lo, int16 hi) {
@@ -355,6 +359,60 @@ static uint8 mc_check_center_split(void)
 }
 
 /**
+ * 基于中线滑动窗口方差检测弯道前瞻行（学长算法）：
+ * 以 6 行中线坐标为滑动队列，从第 15 行向上遍历至 valid_stop_row - 6。
+ * 计算局部方差并根据阶梯门限判决：
+ *   - scan_row < 20: 方差 > 1.4 且 偏离中列 > 10
+ *   - 20 <= scan_row < 45: 方差 > 2.3
+ *   - scan_row >= 45: 方差 > 1.9
+ * 遇突破即返回突破行号；全程未突破返回 -1。
+ */
+static int16 mc_detect_curve_by_variance(int16 valid_stop_row)
+{
+    int16 scan_row;
+    int16 window_size = 6;
+    int16 min_start_row = 15;
+    int16 stop_row = valid_stop_row;
+    float center_target_col = (float)MC_IMAGE_W / 2.0f;
+
+    if(stop_row > MC_IMAGE_H) stop_row = MC_IMAGE_H;
+    if(stop_row < min_start_row + window_size) return -1;
+
+    for(scan_row = min_start_row; scan_row <= stop_row - window_size; scan_row++) {
+        float sum_col = 0.0f;
+        float sum_sq_col = 0.0f;
+        float mean_col, mean_sq_col, local_variance;
+        uint8 is_break = 0;
+        int16 window_index;
+
+        for(window_index = 0; window_index < window_size; window_index++) {
+            float col_val = (float)g_center_line[scan_row + window_index];
+            sum_col += col_val;
+            sum_sq_col += col_val * col_val;
+        }
+        mean_col = sum_col / (float)window_size;
+        mean_sq_col = sum_sq_col / (float)window_size;
+        local_variance = mean_sq_col - mean_col * mean_col;
+        if(local_variance < 0.0f) local_variance = 0.0f;
+
+        if(scan_row < 20) {
+            float diff = mean_col - center_target_col;
+            if(diff < 0.0f) diff = -diff;
+            if(local_variance > 1.4f && diff > 10.0f) is_break = 1;
+        } else if(scan_row < 45) {
+            if(local_variance > 2.3f) is_break = 1;
+        } else {
+            if(local_variance > 1.9f) is_break = 1;
+        }
+
+        if(is_break) {
+            return scan_row;
+        }
+    }
+    return -1;
+}
+
+/**
  * 直弯判断（交点行号锁定法）：
  *   左右边界各拟合斜率并钳位 → 求与近处偏移13px参考线的交点行号 →
  *   锁定更近一侧（g_lock_side/g_lock_row）→ 按阈值分类：
@@ -425,9 +483,27 @@ static void mc_update_road_by_auxiliary_lines(void)
     else if(left_row <= right_row) { g_lock_side = 1; g_lock_row = left_row; }
     else { g_lock_side = 2; g_lock_row = right_row; }
 
-    if(g_lock_row < 0.0f || g_lock_row > g_short_row_threshold) base_type = 0;
-    else if(g_lock_row <= g_curve_row_threshold) base_type = 2;
-    else base_type = 1;
+    // 中线滑动方差前瞻拐点检测
+    {
+        int16 valid_stop_row = (g_left_max_white_count > g_right_max_white_count) ?
+                               g_left_max_white_count : g_right_max_white_count;
+        if(valid_stop_row < 25) valid_stop_row = MC_IMAGE_H;
+        g_corner_row = mc_detect_curve_by_variance(valid_stop_row);
+    }
+
+    if(g_lock_row < 0.0f || g_lock_row > g_short_row_threshold) {
+        base_type = 0;
+    } else if(g_lock_row <= g_curve_row_threshold) {
+        // 进入弯道双重条件：雨刮器交点达标 且 中线滑动方差拐点行 < 28
+        // 若中线方差行未达标（未检测到或 >= 28），降级为减速区
+        if(g_corner_row > 0 && g_corner_row < MC_CORNER_ROW_CURVE_THRESHOLD) {
+            base_type = 2;
+        } else {
+            base_type = 1;
+        }
+    } else {
+        base_type = 1;
+    }
 
     // ── S弯道检测（优先级最高）──
     //   目前不使用S弯道，整个识别/强制启用区块以 #if 0 注释。
@@ -528,6 +604,7 @@ static void mc_image_process(void) {
     {
         uint8 otsu = OtsuMethod(&g_processed_image[0][0],
                                 MC_IMAGE_W, MC_IMAGE_H);
+        g_otsu_raw = otsu;  // 保存原始值（供 OLED 显示）
         if (otsu < g_mc_otsu_min) otsu = g_mc_otsu_min;
         else if (otsu > g_mc_otsu_max) otsu = g_mc_otsu_max;
         g_otsu_threshold = otsu;
@@ -812,6 +889,7 @@ void MotionControl_Init(void) {
     g_gyro_output = 0.0f;                      // 陀螺仪电机修正量
     g_lock_row = -1.0f;
     g_lock_side = 0;
+    g_corner_row = -1;
     g_road_type = MC_ROAD_SHORT_STRAIGHT;      // 启动默认短直道
     g_road_candidate = MC_ROAD_SHORT_STRAIGHT;
     g_road_candidate_frames = 0;
@@ -1066,6 +1144,7 @@ void MotionControl_SetMode(MotionControlMode mode) {
         g_s_prev_frames[0] = g_s_prev_frames[1] = 0; // S弯道跨帧历史清零
         g_lock_side = 0;
         g_lock_row = -1.0f;
+        g_corner_row = -1;
         g_prestart_ticks = 200;                         // 发车前等待1秒（200×5ms）
         g_auto_run_ticks_left = g_auto_run_timeout * 200;  // 5ms 滴答，秒→滴答
         g_run_ticks = 0;                        // Auto Run 运行滴答从零开始（含发车等待1s）
@@ -1106,6 +1185,7 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
     status->speed_i_left       = g_left_speed_pid.fIout;
     status->speed_i_right      = g_right_speed_pid.fIout;
     status->otsu_threshold   = g_otsu_threshold;
+    status->otsu_raw         = g_otsu_raw;
     status->line_valid       = g_line_valid;
     status->near_avg         = g_near_avg;
     status->auto_run_locked  = g_auto_run_locked;

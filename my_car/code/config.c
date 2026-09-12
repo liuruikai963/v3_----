@@ -25,7 +25,7 @@ int16  g_mc_auto_run_timeout = 13;    // 自动巡线超时（秒）
 //杂
 uint8  g_mc_track_threshold  = 95;   // 出线检测灰度平均值阈值
 uint8  g_mc_otsu_min         = 100;  // 大津法计算阈值下限
-uint8  g_mc_otsu_max         = 160;  // 大津法计算阈值上限
+uint8  g_mc_otsu_max         = 170;  // 大津法计算阈值上限
 int16  g_mc_steer_deadzone   = 0;     // 转向死区（偏差绝对值小于此值不转）
 float  g_mc_dev_lpf_alpha    = 1.0f;  // 1.0=完全使用本帧偏差，不做时域滤波
 int16  g_mc_gyro_kd          = 7;     // 原始角速度阻尼；抑制入弯/出弯甩尾
@@ -35,17 +35,13 @@ int16  g_mc_curve_row_threshold = 50; // 锁定交点行号≤此值：弯道
 int16  g_mc_short_row_threshold = 55; // 锁定交点行号≤此值：减速区（大/小减速）
 
 //特殊设置
-float  g_mc_launch_seconds      = 0.55f; // 起步加速持续时间（秒，0=关闭），发车等待1s后生效
+float  g_mc_launch_seconds      = 0.45f; // 起步加速持续时间（秒，0=关闭），发车等待1s后生效
 int16  g_mc_launch_speed        = 4300; // 起步加速速度（期间转向用直道PD）
 
-
-float  g_mc_no_s_start          = 0.0f; // S弯道可用窗口开始时刻（秒，0~25），含发车等待1s
-float  g_mc_no_s_end            = 0.0f; // S弯道可用窗口结束时刻（秒，0~25）；start=0且end=0关闭S弯识别
 
 
 float  g_mc_force_curve_start   = 0.0f;  // 强制弯道区间开始时刻（秒，0~25，含发车等待1s）；0,0=关闭
 float  g_mc_force_curve_end     = 0.0f;  // 强制弯道区间结束时刻（秒，0~25）；区间内全按弯道处理
-int16  g_mc_force_curve_cruise_speed = 480; // 强制弯道专属巡航速度（默认380）
 
 
 
@@ -130,7 +126,7 @@ tagPID_T g_short_steer_pid = {
 // 弯道 PD
 tagPID_T g_curve_steer_pid = {
     .fKp = 100.0f,      // 弯道转向力度
-    .fKd =160.0f,      // 弯道D项
+    .fKd =150.0f,      // 弯道D项
     .fMax_Out = 5500.0f, // 弯道PD输出上限
 };
 
@@ -140,6 +136,14 @@ tagPID_T g_roundabout_steer_pid = {
     .fKd = 190.0f,       // 环岛D项
     .fMax_Out = 5700.0f, // 环岛PD输出上限
 };
+
+
+//s弯道放到最下面，因为目前不使用
+int16  g_mc_force_curve_cruise_speed = 480; // 强制弯道专属巡航速度（默认380）
+float  g_mc_no_s_start          = 0.0f; // S弯道可用窗口开始时刻（秒，0~25），含发车等待1s
+float  g_mc_no_s_end            = 0.0f; // S弯道可用窗口结束时刻（秒，0~25）；start=0且end=0关闭S弯识别
+
+
 
 // S弯道 PD（当前不使用，已注释）
 // tagPID_T g_s_curve_steer_pid = {
