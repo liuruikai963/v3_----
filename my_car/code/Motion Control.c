@@ -1228,6 +1228,9 @@ void MotionControl_ApplyParams(void) {
     g_mc_aim_row = clamp_i16(g_mc_aim_row, 1, MC_IMAGE_H);
     g_aim_row = g_mc_aim_row;
 
+    g_roundabout_state3_min_y = clamp_i16(g_roundabout_state3_min_y, 0, MC_IMAGE_H);
+    g_roundabout_state3_max_y = clamp_i16(g_roundabout_state3_max_y, 0, MC_IMAGE_H);
+
     g_track_threshold = g_mc_track_threshold;
     if (g_mc_otsu_min > g_mc_otsu_max) g_mc_otsu_min = g_mc_otsu_max;
 

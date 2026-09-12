@@ -39,6 +39,10 @@
 #define ROUNDABOUT_MID_OUTWARD_ROWS   3    // 中/出环拐点同向向外累积行数
 #define ROUNDABOUT_EXIT_SLOPE_COEFF   2.0f // 出环补线斜率放大系数
 
+// ─────────── 状态3切入行阈值（支持 OLED 与按键实时调节）───────────
+extern int16 g_roundabout_state3_min_y; // 状态3(拉线入环)进入条件：上拐点行号下限（默认47）
+extern int16 g_roundabout_state3_max_y; // 状态3(拉线入环)进入条件：上拐点行号上限（默认57）
+
 /** 初始化环岛模块状态 */
 void Roundabout_Init(void);
 

@@ -96,7 +96,8 @@ code/roundabout.o: D:/MRS/project/summer/三轮/my_car/code/roundabout.c \
  D:\MRS\project\summer\三轮\my_car\code/Motion\ Control.h \
  D:\MRS\project\summer\三轮\my_car\code/Scene_optimization_algorithm.h \
  D:\MRS\project\summer\三轮\my_car\code/config.h \
- D:/MRS/project/summer/三轮/my_car/code/config.h
+ D:/MRS/project/summer/三轮/my_car/code/config.h \
+ D:/MRS/project/summer/三轮/my_car/code/my_buzzer.h
 
 D:/MRS/project/summer/三轮/my_car/code/roundabout.h:
 
@@ -293,3 +294,5 @@ D:\MRS\project\summer\三轮\my_car\code/Scene_optimization_algorithm.h:
 D:\MRS\project\summer\三轮\my_car\code/config.h:
 
 D:/MRS/project/summer/三轮/my_car/code/config.h:
+
+D:/MRS/project/summer/三轮/my_car/code/my_buzzer.h:

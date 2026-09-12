@@ -104,6 +104,7 @@ code/my_menu_demo.o: \
  D:/MRS/project/summer/三轮/my_car/code/motor.h \
  D:/MRS/project/summer/三轮/my_car/code/flash.h \
  D:/MRS/project/summer/三轮/my_car/code/sd_record.h \
+ D:/MRS/project/summer/三轮/my_car/code/roundabout.h \
  D:\MRS\project\summer\三轮\libraries\zf_device/zf_device_config.h
 
 D:/MRS/project/summer/三轮/my_car/code/my_menu_demo.h:
@@ -313,5 +314,7 @@ D:/MRS/project/summer/三轮/my_car/code/motor.h:
 D:/MRS/project/summer/三轮/my_car/code/flash.h:
 
 D:/MRS/project/summer/三轮/my_car/code/sd_record.h:
+
+D:/MRS/project/summer/三轮/my_car/code/roundabout.h:
 
 D:\MRS\project\summer\三轮\libraries\zf_device/zf_device_config.h:

@@ -45,6 +45,7 @@
 #include "flash.h"
 #include "zf_common_headfile.h"
 #include "config.h"
+#include "roundabout.h"
 
 //=================================================== 存储参数 ===================================================
 #define FLASH_SAVE_SECTOR    63    // 最后一个扇区
@@ -230,8 +231,14 @@ void mc_param_load_from_flash(void)
             g_brake_steer_pid.fKp             = buf[25].float_type;
             g_brake_steer_pid.fKd             = buf[26].float_type;
             g_brake_steer_pid.fMax_Out        = buf[28].float_type;
-            // g_s_curve_steer_pid.fKp           = buf[30].float_type;
-            // g_s_curve_steer_pid.fKd           = buf[31].float_type;
+            if (buf[30].float_type >= 10.0f && buf[30].float_type <= 70.0f)
+            {
+                g_roundabout_state3_min_y     = (int16)buf[30].float_type;
+            }
+            if (buf[31].float_type >= 10.0f && buf[31].float_type <= 70.0f)
+            {
+                g_roundabout_state3_max_y     = (int16)buf[31].float_type;
+            }
             // g_s_curve_steer_pid.fMax_Out      = buf[33].float_type;
             g_long_steer_pid.fKp              = buf[35].float_type;
             g_long_steer_pid.fKd              = buf[36].float_type;
@@ -279,8 +286,8 @@ void mc_param_save_to_flash(void)
     buf[25].float_type  = g_brake_steer_pid.fKp;
     buf[26].float_type  = g_brake_steer_pid.fKd;
     buf[28].float_type  = g_brake_steer_pid.fMax_Out;
-    buf[30].float_type  = 0.0f;
-    buf[31].float_type  = 0.0f;
+    buf[30].float_type  = (float)g_roundabout_state3_min_y;
+    buf[31].float_type  = (float)g_roundabout_state3_max_y;
     buf[33].float_type  = 0.0f;
     buf[34].float_type  = (float)g_mc_long_straight_cruise_speed;
     buf[35].float_type  = g_long_steer_pid.fKp;

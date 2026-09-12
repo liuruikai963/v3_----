@@ -14,6 +14,7 @@
 #include "motor.h"
 #include "flash.h"
 #include "sd_record.h"
+#include "roundabout.h"
 
 #include "zf_driver_soft_iic.h"
 #include "zf_device_config.h"
@@ -1326,6 +1327,10 @@ void menu_demo_init(void)
     add_value_float_format(&roundabout_tune_page, "MaxOut",
                            &g_roundabout_steer_pid.fMax_Out,
                            100.0f, 5, 1, motion_params_changed);
+    add_value(&roundabout_tune_page, "S3 Min",
+              &g_roundabout_state3_min_y, 1, motion_params_changed);
+    add_value(&roundabout_tune_page, "S3 Max",
+              &g_roundabout_state3_max_y, 1, motion_params_changed);
 
     // ---- 环岛专属速度PI参数页：形式二独立子页，调节参数源 g_roundabout_speed_pid ----
     add_value_float_format(&roundabout_speed_pid_page, "Kp", &g_roundabout_speed_pid.fKp,

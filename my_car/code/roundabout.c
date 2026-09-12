@@ -11,6 +11,11 @@
 
 #include "roundabout.h"
 #include "config.h"
+#include "my_buzzer.h"
+
+// ─────────── 状态3切入行阈值（支持 OLED 与按键实时调节）───────────
+int16 g_roundabout_state3_min_y = 47; // 状态3进入条件：上拐点行号下限（默认47）
+int16 g_roundabout_state3_max_y = 57; // 状态3进入条件：上拐点行号上限（默认57）
 
 // ─────────── 状态机与拐点私有状态（极低 RAM，全部为标量）───────────
 static uint8  s_roundabout_state = ROUNDABOUT_STATE_NONE; // 当前状态 0~8
@@ -182,13 +187,13 @@ static uint8 find_roundabout_down_corner(
     return 0;
 }
 
-/** 从顶部往下扫，找第一个上拐点（向内跳变 > 3 + 后2行稳定 < 4） */
+/** 从顶部往下扫，找第一个上拐点（向内跳变 > 3 + 后1行稳定 < 4） */
 static uint8 find_roundabout_up_corner(
     const int16 *e_side, const uint8 *v_side,
     uint16 h, uint16 w, uint8 side,
     int16 *up_y, int16 *up_x)
 {
-    for (int16 i = (int16)h - 3; i > 0; i--)
+    for (int16 i = (int16)h - 2; i > 0; i--)
     {
         if (!v_side[i] || e_side[i] == 0 || e_side[i] == (int16)(w - 1))
             continue;
@@ -202,11 +207,9 @@ static uint8 find_roundabout_up_corner(
         if (delta > ROUNDABOUT_JUMP_TH)
         {
             int16 i1 = (i + 1 < (int16)h) ? (i + 1) : (int16)(h - 1);
-            int16 i2 = (i + 2 < (int16)h) ? (i + 2) : (int16)(h - 1);
             int16 d1 = e_side[i1] - e_side[i];   if (d1 < 0) d1 = -d1;
-            int16 d2 = e_side[i2] - e_side[i1];  if (d2 < 0) d2 = -d2;
 
-            if (d1 < ROUNDABOUT_STABLE_TH && d2 < ROUNDABOUT_STABLE_TH)
+            if (d1 < ROUNDABOUT_STABLE_TH)
             {
                 *up_y = i;
                 *up_x = e_side[i];
@@ -1022,7 +1025,9 @@ uint8 Roundabout_Process(
 
     // 7) 状态3判断与处理：拉线入环
     uint8 state3_enter = (s_roundabout_state == ROUNDABOUT_STATE_3) ||
-                         (s_roundabout_state == ROUNDABOUT_STATE_2 && s_corner_up_y > 0 && s_corner_up_y < 55);
+                         (s_roundabout_state == ROUNDABOUT_STATE_2 &&
+                          s_corner_up_y >= g_roundabout_state3_min_y &&
+                          s_corner_up_y <= g_roundabout_state3_max_y);
 
     if (state3_enter || s_roundabout_state == ROUNDABOUT_STATE_4)
     {
@@ -1051,6 +1056,10 @@ uint8 Roundabout_Process(
 
         if (s_roundabout_state != ROUNDABOUT_STATE_4)
         {
+            if (s_roundabout_state != ROUNDABOUT_STATE_3)
+            {
+                buzzer_beep_ms(150); // 首次识别进入拉线入环（状态3）响一声提示
+            }
             s_roundabout_state = ROUNDABOUT_STATE_3;
         }
     }
