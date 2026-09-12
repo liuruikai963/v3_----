@@ -66,12 +66,16 @@ typedef struct
     int16 motor_right;
     int16 encoder_left_speed;
     int16 encoder_right_speed;
-    int16 target_speed_left;      // 目标速度（左）
-    int16 target_speed_right;     // 目标速度（右）
-    float speed_pi_left;          // 速度环 PI 计算输出（左）
-    float speed_pi_right;         // 速度环 PI 计算输出（右）
-    float speed_i_left;           // 速度环积分累加项（左）
-    float speed_i_right;          // 速度环积分累加项（右）
+    int16 encoder_avg_speed;      // 实际车速（两轮平均 (L+R)/2）
+    int16 target_speed;           // 统一目标速度
+    int16 target_speed_left;      // 目标速度（左，兼容）
+    int16 target_speed_right;     // 目标速度（右，兼容）
+    float speed_pi_out;           // 统一速度环 PI 计算输出
+    float speed_i_out;            // 统一速度环积分累加项
+    float speed_pi_left;          // 速度环 PI 计算输出（左，兼容）
+    float speed_pi_right;         // 速度环 PI 计算输出（右，兼容）
+    float speed_i_left;           // 速度环积分累加项（左，兼容）
+    float speed_i_right;          // 速度环积分累加项（右，兼容）
     uint8 otsu_threshold;
     uint8 otsu_raw;               // 大津法原始计算结果（限幅前）
     uint8 line_valid;

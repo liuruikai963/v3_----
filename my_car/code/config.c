@@ -66,7 +66,7 @@ int16  g_mc_roundabout_cruise_speed = 390; // 环岛巡航速度（默认与弯�
 // 常规/直道速度PI（参数源，OLED统一调节；左右两个运行实例共享这套参数）
 tagPID_T g_speed_pid = {
     .fKp = 40.0f,
-    .fKi = 2.4f,
+    .fKi = 2.2f,
     .fMax_Iout = 2000.0f,
     .fMax_Out = 5500.0f,
 };
@@ -82,7 +82,7 @@ tagPID_T g_curve_speed_pid = {
     .fKp = 20.0f,
     .fKi = 1.0f,
     .fMax_Iout = 1000.0f,
-    .fMax_Out = 3100.0f,
+    .fMax_Out = 3000.0f,
 };
 // 环岛专属速度PI（参数源，默认与弯道一致，可独立调节）
 tagPID_T g_roundabout_speed_pid = {
@@ -125,15 +125,15 @@ tagPID_T g_short_steer_pid = {
 
 // 弯道 PD
 tagPID_T g_curve_steer_pid = {
-    .fKp = 100.0f,      // 弯道转向力度
-    .fKd =150.0f,      // 弯道D项
+    .fKp = 103.0f,      // 弯道转向力度
+    .fKd =170.0f,      // 弯道D项
     .fMax_Out = 5500.0f, // 弯道PD输出上限
 };
 
 // 环岛转向 PD（默认与弯道一致，可独立调节）
 tagPID_T g_roundabout_steer_pid = {
-    .fKp = 95.0f,      // 环岛转向力度
-    .fKd = 190.0f,       // 环岛D项
+    .fKp = 100.0f,      // 环岛转向力度
+    .fKd = 200.0f,       // 环岛D项
     .fMax_Out = 5700.0f, // 环岛PD输出上限
 };
 

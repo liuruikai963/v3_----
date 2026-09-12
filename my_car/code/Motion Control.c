@@ -139,14 +139,15 @@ static int16 g_encoder_left_last;
 static int16 g_encoder_right_last;
 static int16 g_encoder_left_speed;
 static int16 g_encoder_right_speed;
+static int16 g_encoder_avg_speed;      // 实际车速：两轮平均 (L+R)/2
 
-// 电机测试闭环目标速度（5ms编码器计数差，与巡航速度同单位）
-static int16 g_motor_test_left_speed;
-static int16 g_motor_test_right_speed;
+// 电机测试闭环目标速度（5ms编码器计数差，与巡航速度同单位，默认统一300）
+static int16 g_motor_test_left_speed = 300;
+static int16 g_motor_test_right_speed = 300;
+static int16 g_motor_test_target_speed = 300;
 
-// 左右轮实际运行速度PI实例（独立误差与积分历史，参数从 g_speed_pid / g_curve_speed_pid / g_launch_speed_pid 动态平滑匹配）
-static tagPID_T g_left_speed_pid;
-static tagPID_T g_right_speed_pid;
+// 统一整车速度PI运行实例（两轮均速闭环控制，参数从 g_speed_pid / g_curve_speed_pid / g_launch_speed_pid 动态匹配）
+static tagPID_T g_speed_loop_pid;
 
 /*
  * 动态获取当前工况下的速度PI参数源（起步低速区 0~200 / 环岛 / 弯道 / 直道）
@@ -168,12 +169,14 @@ static tagPID_T *mc_active_speed_param(int16 encoder_speed) {
 }
 
 // 电机输出与速度环缓存
-static int16 g_motor_left;   // 左轮最终PWM（限幅后，供Data页/记录显示）
-static int16 g_motor_right;  // 右轮最终PWM
-static int16 g_target_speed_left = 0;   // 左电机目标速度
-static int16 g_target_speed_right = 0;  // 右电机目标速度
-static float g_speed_pi_left = 0.0f;    // 左轮速度PI输出
-static float g_speed_pi_right = 0.0f;   // 右轮速度PI输出
+static int16 g_motor_left;              // 左轮最终PWM（限幅后，供Data页/记录显示）
+static int16 g_motor_right;             // 右轮最终PWM
+static int16 g_target_speed = 0;        // 统一目标速度
+static float g_speed_pi_out = 0.0f;     // 统一速度环PI输出
+static int16 g_target_speed_left = 0;   // 兼容旧记录
+static int16 g_target_speed_right = 0;
+static float g_speed_pi_left = 0.0f;
+static float g_speed_pi_right = 0.0f;
 
 // 工作模式+超时（由 SetMode 管理）
 static int16   g_auto_run_timeout = 7;     // 超时秒数（OLED 可调）
@@ -749,7 +752,6 @@ static void mc_imu_read(void) {
  */
 static void mc_steering_control(void) {
     int16 base_speed;
-    float left_pi_out, right_pi_out; // 左右速度环 PI 输出
     float left, right;          // 三路并联叠加后的最终 PWM（浮点）
 
     //基准速度分配
@@ -773,8 +775,7 @@ static void mc_steering_control(void) {
     if (g_prestart_ticks > 0) {
         g_prestart_ticks--;
         g_motor_left = g_motor_right = 0;
-        PID_Clear(&g_left_speed_pid);
-        PID_Clear(&g_right_speed_pid);
+        PID_Clear(&g_speed_loop_pid);
         if (g_prestart_ticks == 0 && g_launch_ticks_total > 0) {
             g_launch_active = 1;
             g_launch_ticks_left = g_launch_ticks_total;
@@ -788,8 +789,7 @@ static void mc_steering_control(void) {
         g_launch_active = 0;
         g_motor_left = g_motor_right = 0;
         mc_clear_all_pd();
-        PID_Clear(&g_left_speed_pid);
-        PID_Clear(&g_right_speed_pid);
+        PID_Clear(&g_speed_loop_pid);
         motor_stop_all();
         return;
     }
@@ -798,8 +798,7 @@ static void mc_steering_control(void) {
         if (g_launch_ticks_left <= 0) {
             g_launch_active = 0;
             // 弹射起步结束，清空速度PID状态，由闭环平稳接管
-            PID_Clear(&g_left_speed_pid);
-            PID_Clear(&g_right_speed_pid);
+            PID_Clear(&g_speed_loop_pid);
         } else {
             g_launch_ticks_left--;
         }
@@ -807,42 +806,36 @@ static void mc_steering_control(void) {
 
     if (g_launch_active) {
         // ── 方案A：开环固定PWM弹射起步，跳过速度PI，直接输出固定推力 ──
-        left_pi_out  = (float)g_launch_speed;
-        right_pi_out = (float)g_launch_speed;
-        g_speed_pi_left  = left_pi_out;
-        g_speed_pi_right = right_pi_out;
+        g_speed_pi_out   = (float)g_launch_speed;
+        g_speed_pi_left  = g_speed_pi_out;
+        g_speed_pi_right = g_speed_pi_out;
+        g_target_speed       = 0;
         g_target_speed_left  = 0;
         g_target_speed_right = 0;
     } else {
-        // ── 正常闭环速度控制（输入为道路基准速度，反馈为编码器实际速度） ──
+        // ── 正常闭环速度控制（输入为道路基准速度，反馈为两轮平均速度） ──
         base_speed = clamp_i16(base_speed, -6000, MC_MOTOR_LIMIT);
+        g_target_speed       = base_speed;
         g_target_speed_left  = base_speed;
         g_target_speed_right = base_speed;
 
-        tagPID_T *left_sp = mc_active_speed_param(g_encoder_left_speed);
-        g_left_speed_pid.fKp       = left_sp->fKp;
-        g_left_speed_pid.fKi       = left_sp->fKi;
-        g_left_speed_pid.fMax_Iout = left_sp->fMax_Iout;
-        g_left_speed_pid.fMax_Out  = left_sp->fMax_Out;
+        tagPID_T *sp = mc_active_speed_param(g_encoder_avg_speed);
+        g_speed_loop_pid.fKp       = sp->fKp;
+        g_speed_loop_pid.fKi       = sp->fKi;
+        g_speed_loop_pid.fMax_Iout = sp->fMax_Iout;
+        g_speed_loop_pid.fMax_Out  = sp->fMax_Out;
 
-        tagPID_T *right_sp = mc_active_speed_param(g_encoder_right_speed);
-        g_right_speed_pid.fKp       = right_sp->fKp;
-        g_right_speed_pid.fKi       = right_sp->fKi;
-        g_right_speed_pid.fMax_Iout = right_sp->fMax_Iout;
-        g_right_speed_pid.fMax_Out  = right_sp->fMax_Out;
-
-        left_pi_out  = (float)PID_Location_Calculate(&g_left_speed_pid,
-                                                     (float)g_encoder_left_speed, (float)base_speed);
-        right_pi_out = (float)PID_Location_Calculate(&g_right_speed_pid,
-                                                     (float)g_encoder_right_speed, (float)base_speed);
-        g_speed_pi_left  = left_pi_out;
-        g_speed_pi_right = right_pi_out;
+        g_speed_pi_out = (float)PID_Location_Calculate(&g_speed_loop_pid,
+                                                       (float)g_encoder_avg_speed, (float)base_speed);
+        g_speed_pi_left  = g_speed_pi_out;
+        g_speed_pi_right = g_speed_pi_out;
     }
 
     //三路并联：转向 pd + 陀螺仪阻尼叠加在速度环输出两侧（左+偏转、右-偏转）
-    left  = clamp_float(left_pi_out + g_pd_output + g_gyro_output,
+    float steer_diff = g_pd_output + g_gyro_output;
+    left  = clamp_float(g_speed_pi_out + steer_diff,
                         (float)-MC_MOTOR_LIMIT, (float)MC_MOTOR_LIMIT);
-    right = clamp_float(right_pi_out - g_pd_output - g_gyro_output,
+    right = clamp_float(g_speed_pi_out - steer_diff,
                         (float)-MC_MOTOR_LIMIT, (float)MC_MOTOR_LIMIT);
     //供后面oled显示这个速度
     g_motor_left = (int16)left;
@@ -905,23 +898,28 @@ void MotionControl_Init(void) {
     g_encoder_right_last = 0;
     g_encoder_left_speed = 0;
     g_encoder_right_speed = 0;
+    g_encoder_avg_speed = 0;
+    g_target_speed = 0;
+    g_target_speed_left = 0;
+    g_target_speed_right = 0;
+    g_speed_pi_out = 0.0f;
+    g_speed_pi_left = 0.0f;
+    g_speed_pi_right = 0.0f;
     g_motor_left = g_motor_right = 0;          // 电机输出缓存
     g_mode = MC_MODE_IDLE;                     // 默认待机模式
     g_auto_run_ticks_left = 0;                 // 超时倒计时清零
     g_auto_run_locked = 0;                     // 巡线锁定标志清零
 
-    // ── 两套PD控制器初始化：同步 config.c 参数，清空历史误差 ──
+    // ── 转向PD与整车速度PI控制器初始化：同步 config.c 参数，清空历史误差 ──
     PID_Update(&g_straight_steer_pid, &(PIDInitStruct){g_straight_steer_pid.fKp, 0.0f, g_straight_steer_pid.fKd, 0.0f, g_straight_steer_pid.fMax_Out});
     PID_Update(&g_long_steer_pid, &(PIDInitStruct){g_long_steer_pid.fKp, 0.0f, g_long_steer_pid.fKd, 0.0f, g_long_steer_pid.fMax_Out});
     PID_Update(&g_curve_steer_pid, &(PIDInitStruct){g_curve_steer_pid.fKp, 0.0f, g_curve_steer_pid.fKd, 0.0f, g_curve_steer_pid.fMax_Out});
     PID_Update(&g_roundabout_steer_pid, &(PIDInitStruct){g_roundabout_steer_pid.fKp, 0.0f, g_roundabout_steer_pid.fKd, 0.0f, g_roundabout_steer_pid.fMax_Out});
     PID_Update(&g_brake_steer_pid, &(PIDInitStruct){g_brake_steer_pid.fKp, 0.0f, g_brake_steer_pid.fKd, 0.0f, g_brake_steer_pid.fMax_Out});
     // PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
-    PID_Update(&g_left_speed_pid, &(PIDInitStruct){g_speed_pid.fKp, g_speed_pid.fKi, 0.0f, g_speed_pid.fMax_Iout, g_speed_pid.fMax_Out});
-    PID_Update(&g_right_speed_pid, &(PIDInitStruct){g_speed_pid.fKp, g_speed_pid.fKi, 0.0f, g_speed_pid.fMax_Iout, g_speed_pid.fMax_Out});
+    PID_Update(&g_speed_loop_pid, &(PIDInitStruct){g_speed_pid.fKp, g_speed_pid.fKi, 0.0f, g_speed_pid.fMax_Iout, g_speed_pid.fMax_Out});
     mc_clear_all_pd();
-    PID_Clear(&g_left_speed_pid);
-    PID_Clear(&g_right_speed_pid);
+    PID_Clear(&g_speed_loop_pid);
 
     // ── 边界/中线默认居中 ──
     for (int16 i = 0; i < MC_IMAGE_H; i++) {
@@ -955,38 +953,41 @@ void MotionControl_ProcessFrame(void) {
 
 /**
  * 电机测试闭环控制（仅 MC_MODE_MOTOR_TEST）
- * 与正常巡线共用左右速度PI，按 SetMotorTest 指定的目标速度（5ms编码器计数差）
- * 驱动电机，实现带编码器反馈的转速测试。
+ * 与正常巡线共用统一速度PI（两轮均速闭环），按 SetMotorTest 指定的目标速度
+ * 驱动两轮电机同步运转，实现转速闭环测试（默认300）。
  */
 static void mc_motor_test_control(void) {
-    int16 left = 0;
-    int16 right = 0;
-
-    // 左右目标均为0 → 直接停车，不做闭环维持
-    if (g_motor_test_left_speed == 0 && g_motor_test_right_speed == 0) {
+    if (g_motor_test_target_speed == 0) {
         if (g_motor_left != 0 || g_motor_right != 0) {
             g_motor_left = g_motor_right = 0;
+            g_speed_pi_out = 0.0f;
+            g_speed_pi_left = 0.0f;
+            g_speed_pi_right = 0.0f;
             motor_stop_all();
         }
         return;
     }
 
-    // 只对有目标的一侧做速度闭环，另一侧保持0占空比自由转动（便于单轮测试）
-    if (g_motor_test_left_speed != 0)
-        left = PID_Location_Calculate(&g_left_speed_pid,
-                                      (float)g_encoder_left_speed,
-                                      (float)g_motor_test_left_speed);
-    if (g_motor_test_right_speed != 0)
-        right = PID_Location_Calculate(&g_right_speed_pid,
-                                       (float)g_encoder_right_speed,
-                                       (float)g_motor_test_right_speed);
+    tagPID_T *sp = mc_active_speed_param(g_encoder_avg_speed);
+    g_speed_loop_pid.fKp       = sp->fKp;
+    g_speed_loop_pid.fKi       = sp->fKi;
+    g_speed_loop_pid.fMax_Iout = sp->fMax_Iout;
+    g_speed_loop_pid.fMax_Out  = sp->fMax_Out;
 
-    left  = clamp_i16(left, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
-    right = clamp_i16(right, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
-    g_motor_left  = left;
-    g_motor_right = right;
-    motor_set_speed(MOTOR_1, left);
-    motor_set_speed(MOTOR_2, right);
+    float output = (float)PID_Location_Calculate(&g_speed_loop_pid,
+                                                 (float)g_encoder_avg_speed,
+                                                 (float)g_motor_test_target_speed);
+    int16 pwm = clamp_i16((int16)output, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
+    g_motor_left  = pwm;
+    g_motor_right = pwm;
+    g_target_speed       = g_motor_test_target_speed;
+    g_target_speed_left  = g_motor_test_target_speed;
+    g_target_speed_right = g_motor_test_target_speed;
+    g_speed_pi_out   = output;
+    g_speed_pi_left  = output;
+    g_speed_pi_right = output;
+    motor_set_speed(MOTOR_1, pwm);
+    motor_set_speed(MOTOR_2, pwm);
 }
 
 /**
@@ -1007,6 +1008,7 @@ void MotionControl_ControlTick(void) {
     g_encoder_right_speed = (int16)(g_encoder_right_last - encoder_right_count);
     g_encoder_left_last = encoder_left_count;
     g_encoder_right_last = encoder_right_count;
+    g_encoder_avg_speed   = (int16)((g_encoder_left_speed + g_encoder_right_speed) / 2);
 
     // 仅做5ms时间戳累加，不在中断内访问SD卡。
     SDRecord_OnControlTick();
@@ -1074,39 +1076,39 @@ void MotionControl_Stop(void) {
     g_auto_run_ticks_left = 0;
     g_auto_run_locked = 0;
     g_motor_left = g_motor_right = 0;
+    g_target_speed = 0;
     g_target_speed_left = g_target_speed_right = 0;
+    g_speed_pi_out = 0.0f;
     g_speed_pi_left = g_speed_pi_right = 0.0f;
     g_gyro_output = 0.0f;
     mc_clear_all_pd();
+    PID_Clear(&g_speed_loop_pid);
     motor_stop_all();
 }
 
 /**
- * 电机测试模式下设置左右目标速度
+ * 电机测试模式下设置目标速度（统一速度闭环，默认300）
  * 参数为目标速度（5ms编码器计数差，与巡航速度同单位），正数=正转，负数=反转。
- * 实际驱动由 ControlTick 中的 mc_motor_test_control() 每5ms执行速度闭环完成。
+ * 实际驱动由 ControlTick 中的 mc_motor_test_control() 每5ms执行单速度环闭环完成。
  * 仅在 MC_MODE_MOTOR_TEST 下有效，其他模式下调用无效。
  */
 void MotionControl_SetMotorTest(int16 left_speed, int16 right_speed) {
     if (g_mode != MC_MODE_MOTOR_TEST) return;
 
-    // 目标限幅到电机允许范围
-    left_speed  = clamp_i16(left_speed,  -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
-    right_speed = clamp_i16(right_speed, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
+    // 取非零目标速度（兼容左右独立设定接口）
+    int16 target = (left_speed != 0) ? left_speed : right_speed;
+    target = clamp_i16(target, -MC_MOTOR_LIMIT, MC_MOTOR_LIMIT);
 
     // 同一方向内的调速保留积分；仅在启停/换向(符号改变)时清PID，避免积分残留造成冲击
-    if ((left_speed == 0) != (g_motor_test_left_speed == 0) ||
-        (left_speed != 0 && g_motor_test_left_speed != 0 &&
-         ((left_speed > 0) != (g_motor_test_left_speed > 0))))
-        PID_Clear(&g_left_speed_pid);
+    if ((target == 0) != (g_motor_test_target_speed == 0) ||
+        (target != 0 && g_motor_test_target_speed != 0 &&
+         ((target > 0) != (g_motor_test_target_speed > 0)))) {
+        PID_Clear(&g_speed_loop_pid);
+    }
 
-    if ((right_speed == 0) != (g_motor_test_right_speed == 0) ||
-        (right_speed != 0 && g_motor_test_right_speed != 0 &&
-         ((right_speed > 0) != (g_motor_test_right_speed > 0))))
-        PID_Clear(&g_right_speed_pid);
-
-    g_motor_test_left_speed  = left_speed;
-    g_motor_test_right_speed = right_speed;
+    g_motor_test_target_speed = target;
+    g_motor_test_left_speed   = target;
+    g_motor_test_right_speed  = target;
 }
 
 /**
@@ -1123,13 +1125,15 @@ void MotionControl_SetMode(MotionControlMode mode) {
 
     // 切换前停电机 + 清PD历史，避免状态残留
     g_motor_left = g_motor_right = 0;
+    g_target_speed = 0;
     g_target_speed_left = g_target_speed_right = 0;
+    g_speed_pi_out = 0.0f;
     g_speed_pi_left = g_speed_pi_right = 0.0f;
     motor_stop_all();
     mc_clear_all_pd();
-    PID_Clear(&g_left_speed_pid);
-    PID_Clear(&g_right_speed_pid);
-    g_motor_test_left_speed = 0;   // 电机测试目标转速清零，防止残留目标引起意外转动
+    PID_Clear(&g_speed_loop_pid);
+    g_motor_test_target_speed = 0; // 电机测试目标转速清零，防止残留目标引起意外转动
+    g_motor_test_left_speed = 0;
     g_motor_test_right_speed = 0;
     g_auto_run_ticks_left = 0;
 
@@ -1178,12 +1182,16 @@ void MotionControl_GetStatus(MotionControlStatus *status) {
     status->motor_right      = g_motor_right;
     status->encoder_left_speed = g_encoder_left_speed;
     status->encoder_right_speed = g_encoder_right_speed;
+    status->encoder_avg_speed  = g_encoder_avg_speed;
+    status->target_speed       = g_target_speed;
     status->target_speed_left  = g_target_speed_left;
     status->target_speed_right = g_target_speed_right;
+    status->speed_pi_out       = g_speed_pi_out;
+    status->speed_i_out        = g_speed_loop_pid.fIout;
     status->speed_pi_left      = g_speed_pi_left;
     status->speed_pi_right     = g_speed_pi_right;
-    status->speed_i_left       = g_left_speed_pid.fIout;
-    status->speed_i_right      = g_right_speed_pid.fIout;
+    status->speed_i_left       = g_speed_loop_pid.fIout;
+    status->speed_i_right      = g_speed_loop_pid.fIout;
     status->otsu_threshold   = g_otsu_threshold;
     status->otsu_raw         = g_otsu_raw;
     status->line_valid       = g_line_valid;
@@ -1371,8 +1379,6 @@ void MotionControl_ApplyParams(void) {
     PID_Update(&g_roundabout_steer_pid, &(PIDInitStruct){g_roundabout_steer_pid.fKp, 0.0f, g_roundabout_steer_pid.fKd, 0.0f, g_roundabout_steer_pid.fMax_Out});
     PID_Update(&g_brake_steer_pid, &(PIDInitStruct){g_brake_steer_pid.fKp, 0.0f, g_brake_steer_pid.fKd, 0.0f, g_brake_steer_pid.fMax_Out});
     // PID_Update(&g_s_curve_steer_pid, &(PIDInitStruct){g_s_curve_steer_pid.fKp, 0.0f, g_s_curve_steer_pid.fKd, 0.0f, g_s_curve_steer_pid.fMax_Out});
-    tagPID_T *left_sp = mc_active_speed_param(g_encoder_left_speed);
-    tagPID_T *right_sp = mc_active_speed_param(g_encoder_right_speed);
-    PID_Update(&g_left_speed_pid, &(PIDInitStruct){left_sp->fKp, left_sp->fKi, 0.0f, left_sp->fMax_Iout, left_sp->fMax_Out});
-    PID_Update(&g_right_speed_pid, &(PIDInitStruct){right_sp->fKp, right_sp->fKi, 0.0f, right_sp->fMax_Iout, right_sp->fMax_Out});
+    tagPID_T *sp = mc_active_speed_param(g_encoder_avg_speed);
+    PID_Update(&g_speed_loop_pid, &(PIDInitStruct){sp->fKp, sp->fKi, 0.0f, sp->fMax_Iout, sp->fMax_Out});
 }
